@@ -4807,6 +4807,32 @@ def test_release_by_other_user_is_forbidden(
     assert r.status_code == 403
 
 
+def test_a_control_that_outlives_the_session_leaves_the_drain_marker_short(
+    client, access_token
+):
+    """An exit that never finishes would hold the container for hours."""
+    station = _psp_on("ppsspp")
+    key = session_store.session_redis_key(_key_of(station))
+
+    def exit_meanwhile(*_args: Any) -> bool:
+        asyncio.run(async_cache.set(key, json.dumps({"draining": "token"}), ex=60))
+        return True
+
+    with _streaming(station):
+        _claim_webstation_ok(client, access_token, _rom_on("psp").id)
+        with patch(
+            "islands.streaming.containers.commands.set_volume",
+            side_effect=exit_meanwhile,
+        ):
+            r = client.post(
+                "/api/streaming/sessions/psp/volume",
+                json={"level": 50},
+                headers=bearer(access_token),
+            )
+    assert r.status_code == 200
+    assert 0 < asyncio.run(async_cache.ttl(key)) <= 60
+
+
 def test_save_state_by_other_user_is_forbidden(
     client, access_token, viewer_access_token, rom: Rom
 ):

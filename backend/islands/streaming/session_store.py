@@ -243,9 +243,15 @@ async def refresh_session(session_key: str) -> None:
     """Reset the session TTL back to the full window. Called after every
     successful control op so a session in active use never expires; only an
     abandoned one (broker dead / backend crashed) ages out."""
-    await async_cache.expire(
-        session_redis_key(session_key), STREAMING_SESSION_TTL_SECONDS
-    )
+    try:
+        # Not a plain expire: a drain marker's short TTL is what frees the
+        # container when its exit never finishes.
+        await mutate_session(
+            session_key, {}, require=lambda session: not session.get("draining")
+        )
+    except StreamingSessionContended:
+        # Whoever is writing the key resets its TTL.
+        pass
 
 
 # A contended session key is rewritten by at most a heartbeat, a swap and a
