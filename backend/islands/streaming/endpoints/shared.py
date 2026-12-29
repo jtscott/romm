@@ -13,8 +13,10 @@ from handler.database import (
 from islands.streaming.config import (
     CONTAINER_NAME_MAX_LENGTH,
     ResolvedContainer,
+    container_for_session,
     containers_for_platform,
 )
+from islands.streaming.session_store import StreamingSession
 from models.rom import Rom
 from utils.m3u import playlist_files
 
@@ -63,6 +65,20 @@ ClaimedAtQuery = Annotated[
         ),
     ),
 ]
+
+
+def running_container_label(
+    grouped: dict[str, list[ResolvedContainer]],
+    container_key: str,
+    session: StreamingSession,
+) -> str | None:
+    """What to call a container: its own label, or without one the label of the
+    entry its session runs, as a join names it. An empty session, an idle
+    container's, gets the first entry's."""
+    entry = container_for_session(grouped, container_key, session)
+    if entry is None:
+        return None
+    return grouped[container_key][0].container_label or entry.label
 
 
 def swappable_disc_file_ids(rom: Rom) -> set[int]:

@@ -19,6 +19,7 @@ from islands.streaming.config import (
     streaming_enabled,
 )
 from islands.streaming.containers import commands
+from islands.streaming.endpoints.shared import running_container_label
 from islands.streaming.notices import record_termination
 from islands.streaming.responses import (
     AdminContainerSchema,
@@ -62,7 +63,8 @@ async def list_containers(request: Request) -> AdminContainersResponse:
 
     containers: list[AdminContainerSchema] = []
     names = container_names()
-    for container_key, entries in containers_by_key().items():
+    grouped = containers_by_key()
+    for container_key, entries in grouped.items():
         first = entries[0]
         held = await get_session(container_key) if container_key else None
         # A drain marker holds the key with no owner. Reported as its own state
@@ -75,7 +77,7 @@ async def list_containers(request: Request) -> AdminContainersResponse:
             AdminContainerSchema(
                 container=container_key,
                 name=names.get(container_key, ""),
-                label=first.container_label or first.label,
+                label=running_container_label(grouped, container_key, session or {}),
                 host=first.host,
                 platforms=[e.platform for e in entries],
                 supports_desktop=first.protocol.supports_desktop,

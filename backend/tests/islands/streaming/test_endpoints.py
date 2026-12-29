@@ -3417,6 +3417,16 @@ def test_containers_shows_what_is_running(client, access_token):
     assert session["username"] == "test_admin"
 
 
+def test_containers_names_the_emulator_a_busy_container_runs(client, access_token):
+    """A container without a label of its own is named after its session's
+    emulator, and after its first entry's while it is idle."""
+    with _streaming(_nested()):
+        idle = _containers(client, access_token).json()["containers"]
+        assert _claim_ok(client, access_token, _rom_on("ngc").id).status_code == 202
+        busy = _containers(client, access_token).json()["containers"]
+    assert [row["label"] for row in (*idle, *busy)] == ["PCSX2", "Dolphin"]
+
+
 def test_containers_reports_each_containers_name(client, access_token):
     labelled = _webstation(label="WEBSTATION-DEV")
     unlabelled = _webstation(
