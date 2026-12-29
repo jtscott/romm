@@ -240,9 +240,9 @@ async def swap_game(
         platform, request, container_key, claimed_at
     )
     if req.slot:
-        assert_valid_slot(platform, req.slot)
-    rom, entries = streamable_rom(request, req.rom_id)
-    target = next((c for c in entries if c.key == container.key), None)
+        assert_valid_slot(container, req.slot)
+    rom, _ = streamable_rom(request, req.rom_id)
+    target = game_swap.entry_on_station(rom.platform_slug, container)
     if target is None:
         raise HTTPException(
             status_code=400, detail="That game is not served by this station"

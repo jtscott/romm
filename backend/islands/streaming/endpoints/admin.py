@@ -122,7 +122,7 @@ async def list_sessions(request: Request) -> AdminSessionsResponse:
 
     sessions: list[AdminSessionSchema] = []
     async for container_key, s in iter_live_sessions():
-        container = container_for_session(grouped, container_key, s.get("platform"))
+        container = container_for_session(grouped, container_key, s)
         user_id = s.get("user_id")
         user = db_user_handler.get_user(user_id) if user_id is not None else None
         sessions.append(
@@ -171,9 +171,7 @@ async def force_release_all(
     # route-errors: ignore, the gather below logs each teardown's error instead of raising it.
     async def _teardown(container_key: str) -> None:
         session = await get_session(container_key)
-        container = container_for_session(
-            grouped, container_key, session.get("platform") if session else None
-        )
+        container = container_for_session(grouped, container_key, session or {})
         if session is None:
             # The row went between the scan and the read; stop the emulator
             # anyway rather than leave it running.

@@ -101,6 +101,9 @@ class StreamingSession(TypedDict, total=False):
     rom_id: int | None
     rom_name: str | None
     platform: str
+    # The emulator the claim resolved to (and `core` below), since a container can
+    # serve one platform with several. Absent on an older release's record.
+    emulator: str
     claimed_at: str
     last_seen: str
     launched_at: str

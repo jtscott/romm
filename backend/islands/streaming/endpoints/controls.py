@@ -141,7 +141,8 @@ async def _session_status(
             # The room the launch answered with, so a tab that missed the
             # launch-ready push can enter the stream off a poll.
             "host": session.get("host"),
-            "core": session.get("core"),
+            # Only the warning's core, which the claim stores without a tier.
+            "core": session.get("core") if session.get("core_tier") else None,
             "core_tier": session.get("core_tier"),
         }
         # An activate that has not returned yet leaves no launched_at behind.
@@ -197,7 +198,7 @@ async def save_and_exit_session(
         )
     container, session_key, session = target
     if req.slot:
-        assert_valid_slot(platform, req.slot)
+        assert_valid_slot(container, req.slot)
     # A swap mid-launch would carry on into a container the exit frees.
     async with game_swap.room_held(session_key):
         return await _save_and_exit(
@@ -461,7 +462,7 @@ async def join_session(
             joinable, _ = access.joinable_session_rom(request, session)
             if not joinable:
                 continue
-            found = (candidate, session)
+            found = (access.claimed_entry(candidate, session), session)
             break
 
     not_found = f"No active session on platform '{platform}'"
@@ -604,7 +605,7 @@ async def save_state(
     container, session_key, session = await access.require_claim(
         platform, request, container_key, claimed_at
     )
-    assert_valid_slot(platform, req.slot)
+    assert_valid_slot(container, req.slot)
 
     ok = await asyncio.to_thread(commands.save_state, container, req.slot)
     if not ok:
@@ -652,7 +653,7 @@ async def load_state(
     container, session_key, _ = await access.require_claim(
         platform, request, container_key, claimed_at
     )
-    assert_valid_slot(platform, req.slot)
+    assert_valid_slot(container, req.slot)
 
     ok = await asyncio.to_thread(commands.load_state, container, req.slot)
     if not ok:

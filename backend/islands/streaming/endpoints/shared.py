@@ -10,14 +10,9 @@ from handler.auth.dependencies import (
 from handler.database import (
     db_rom_handler,
 )
-from islands.streaming.capabilities import (
-    PlatformCapabilities,
-    slot_capabilities,
-)
 from islands.streaming.config import (
     CONTAINER_NAME_MAX_LENGTH,
     ResolvedContainer,
-    configured_emulator,
     containers_for_platform,
 )
 from models.rom import Rom
@@ -70,22 +65,17 @@ ClaimedAtQuery = Annotated[
 ]
 
 
-def platform_capabilities(platform: str) -> PlatformCapabilities:
-    """Save-state and disc capabilities for a platform, resolved through
-    whichever emulator a container is configured to serve it with."""
-    return slot_capabilities(platform, configured_emulator(platform))
-
-
-def assert_valid_slot(platform: str, slot: int) -> None:
-    """Reject a slot the platform does not expose before hitting the broker."""
-    caps = platform_capabilities(platform)
+def assert_valid_slot(container: ResolvedContainer, slot: int) -> None:
+    """Reject a slot the session's emulator does not expose before hitting the
+    broker."""
+    caps = container.capabilities
     valid = 1 <= slot <= caps["max_slots"]
     if caps["has_autosave"] and slot == caps["autosave_slot"]:
         valid = True
     if not valid:
         raise HTTPException(
             status_code=422,
-            detail=f"Slot {slot} is not available for platform '{platform}'",
+            detail=f"Slot {slot} is not available for platform '{container.platform}'",
         )
 
 

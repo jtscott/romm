@@ -66,7 +66,10 @@ async def room_held(session_key: str) -> AsyncIterator[None]:
 def entry_on_station(
     platform: str, container: ResolvedContainer
 ) -> ResolvedContainer | None:
-    """The entry this container serves the platform with, if any."""
+    """The entry this container serves the platform with, if any. The running
+    game's own platform keeps the emulator the session was claimed under."""
+    if platform.lower() == container.platform.lower():
+        return container
     return next(
         (c for c in containers_for_platform(platform) if c.key == container.key),
         None,
@@ -613,6 +616,7 @@ async def run_swap(
                 "memory_card_id": (
                     swapped.card.id if swapped.card is not None else None
                 ),
+                "emulator": target.emulator,
                 "core": target.core,
                 "core_tier": core_tier if isinstance(core_tier, str) else None,
                 "game_id": game_id if isinstance(game_id, str) and game_id else None,

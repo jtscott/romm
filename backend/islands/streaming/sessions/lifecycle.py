@@ -147,11 +147,17 @@ async def pull_exit_saves(
     base_save_hash: str | None = None,
     base_without_state: bool = False,
     lane: LaneRecord | None = None,
+    emulator: str | None = None,
+    core: str | None = None,
 ) -> None:
     """The RQ job behind `collect_exit_saves`, which lets the next claim through
     however the pull ended."""
     try:
-        container = container_for_session(containers_by_key(), container_key, platform)
+        container = container_for_session(
+            containers_by_key(),
+            container_key,
+            {"platform": platform, "emulator": emulator, "core": core},
+        )
         if container is None:
             log.warning("skipping the exit save pull, %s is gone", container_key)
             return
@@ -229,6 +235,8 @@ async def collect_exit_saves(
                 "token": mark.token,
                 "container_key": container.key,
                 "platform": container.platform,
+                "emulator": container.emulator,
+                "core": container.core,
                 # The game's own ID, never the room's. After a swap the room
                 # holds several games' archives and each files under its rom.
                 "broker_session": session_game_id(session),

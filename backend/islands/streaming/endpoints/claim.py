@@ -167,8 +167,9 @@ async def _reserve_container(
                 ).model_dump(),
             )
         # Their own session, abandoned. Take that container back rather than
-        # rolling them onto a free one and stranding this one until its TTL.
-        candidates = [own_container]
+        # rolling them onto a free one and stranding this one until its TTL,
+        # under this claim's entry, not the one the old session ran on.
+        candidates = [c for c in candidates if c.key == own_container.key]
 
     async def try_claim(candidate: ResolvedContainer) -> bool:
         # SET NX is atomic: exactly one concurrent claim wins the key. The TTL
@@ -210,9 +211,7 @@ async def _reserve_container(
         # A container serves several platforms, so the swept session may be another
         # one's, and its state, saves and card belong to that platform's emulator.
         record = (
-            container_for_session(
-                containers_by_key(), candidate.key, existing.get("platform")
-            )
+            container_for_session(containers_by_key(), candidate.key, existing)
             or candidate
         )
         if not await lifecycle.await_teardown_within_budget(
@@ -554,6 +553,8 @@ async def claim_session(
         # route without reverse-mapping the container key, and so a container
         # serving several platforms resolves back to the right config entry.
         "platform": platform,
+        "emulator": reference.emulator,
+        "core": reference.core,
         "claimed_at": now,
         # Liveness stamp, refreshed by the heartbeat endpoint. A session that
         # stops refreshing counts as abandoned and can be taken over.

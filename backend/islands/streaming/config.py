@@ -13,7 +13,7 @@ import hashlib
 import json
 import re
 import secrets
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse, urlunparse
@@ -809,31 +809,43 @@ def key_for_name(name: str) -> str | None:
 
 
 def entry_for_platform(
-    entries: Sequence[ResolvedContainer], platform: str
+    entries: Sequence[ResolvedContainer],
+    platform: str,
+    session: Mapping[str, object] | None = None,
 ) -> ResolvedContainer | None:
-    """The record among one container's entries that serves this platform."""
+    """The record among one container's entries that serves this platform.
+
+    Several can, one per emulator, so `session` picks the one it was claimed
+    under. A record from before the emulator was stored, or whose emulator has
+    left the config, gets the first.
+    """
     lower = platform.lower()
-    return next((e for e in entries if e.platform.lower() == lower), None)
+    serving = [e for e in entries if e.platform.lower() == lower]
+    if session is not None:
+        claimed = [e for e in serving if e.emulator == session.get("emulator")]
+        core = session.get("core")
+        serving = [e for e in claimed if e.core == core] or claimed or serving
+    return serving[0] if serving else None
 
 
 def container_for_session(
-    grouped: dict[str, list[ResolvedContainer]], container_key: str, platform: Any
+    grouped: dict[str, list[ResolvedContainer]],
+    container_key: str,
+    session: Mapping[str, object],
 ) -> ResolvedContainer | None:
     """The record a session was claimed under. Records sharing a key differ in
     the platform-keyed fields (emulator, card sync), so picking an arbitrary
-    one would file the session's saves under another platform."""
+    one would file the session's saves under another platform or emulator."""
     entries = grouped.get(container_key)
     if not entries:
         return None
-    entry = entry_for_platform(entries, platform) if isinstance(platform, str) else None
+    platform = session.get("platform")
+    entry = (
+        entry_for_platform(entries, platform, session)
+        if isinstance(platform, str)
+        else None
+    )
     return entry or entries[0]
-
-
-def configured_emulator(platform: str) -> str:
-    """The emulator a claim's container serves this platform with, empty when none
-    can be claimed, taken from the pool a claim walks since slot ceilings read it."""
-    pool = containers_for_platform(platform)
-    return pool[0].emulator if pool else ""
 
 
 def streaming_enabled() -> bool:

@@ -22,7 +22,7 @@ async def _reap(
         session = await get_abandoned_session(container_key)
         if session is None:
             return
-        record = container_for_session(grouped, container_key, session.get("platform"))
+        record = container_for_session(grouped, container_key, session)
         if record is None:
             return
         # Imported here so the streaming worker's parent never loads the database.

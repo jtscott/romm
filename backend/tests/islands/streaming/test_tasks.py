@@ -146,6 +146,16 @@ def test_a_run_keeps_no_job_history():
     assert reap_streaming_sessions_task.spec.result_ttl == 0
 
 
+async def test_a_stale_session_is_reaped_as_its_own_emulator():
+    """The container's first entry for the platform is another emulator's."""
+    entry = {**N64, "emulator": "retroarch"}
+    with _streaming({**N64, "emulator": "other"}, entry):
+        await _hold(entry, idle_seconds=STALE, emulator="retroarch")
+        with _stub_teardown() as teardown:
+            await reap_streaming_sessions_task.run()
+    assert teardown.call_args.args[0].emulator == "retroarch"
+
+
 async def test_a_stale_session_goes_through_the_abandoned_teardown():
     with _streaming(N64):
         session = await _hold(N64, idle_seconds=STALE)

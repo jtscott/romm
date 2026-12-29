@@ -89,9 +89,7 @@ async def _enforce_on_rooms(
         async for session_key, session in iter_live_sessions():
             if not concerned(session):
                 continue
-            container = container_for_session(
-                grouped, session_key, session.get("platform")
-            )
+            container = container_for_session(grouped, session_key, session)
             if container is not None:
                 checks.append(_enforce_on_room(container, session_key, user_ids))
     except Exception:

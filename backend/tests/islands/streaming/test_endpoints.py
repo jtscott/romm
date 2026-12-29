@@ -57,13 +57,13 @@ from islands.streaming.adoptions import db_container_adoption_handler
 from islands.streaming.capabilities import (
     DEFAULT_STATE_TRANSFER,
     NO_CAPABILITIES,
+    slot_capabilities,
     state_transfer_limits,
 )
 from islands.streaming.config import (
     CONTAINER_NAME_MAX_LENGTH,
     ResolvedContainer,
     _derive_broker_host,
-    configured_emulator,
     container_for_session,
     container_names,
     containers_by_key,
@@ -77,7 +77,6 @@ from islands.streaming.config import (
 )
 from islands.streaming.containers import broker, commands, webstation
 from islands.streaming.endpoints import catalog, controls, shared
-from islands.streaming.endpoints.shared import platform_capabilities
 from islands.streaming.protocol import protocol_for
 from islands.streaming.responses import ImportRefusalSchema
 from islands.streaming.session_store import (
@@ -87,7 +86,13 @@ from islands.streaming.session_store import (
     StreamingSessionContended,
     release_own_session,
 )
-from islands.streaming.sessions import access, game_swap, launch, lifecycle
+from islands.streaming.sessions import (
+    access,
+    game_swap,
+    launch,
+    lifecycle,
+    revocation,
+)
 from islands.streaming.sync import (
     archive,
     exit_pairing,
@@ -443,9 +448,10 @@ def test_get_config_ships_capabilities_for_a_ppsspp_container(client, access_tok
     }
     with _streaming(container):
         r = client.get("/api/streaming/config", headers=bearer(access_token))
-        shared.assert_valid_slot("psp", 10)
-        with pytest.raises(HTTPException):
-            shared.assert_valid_slot("psp", 3)
+    psp = _resolved(container)
+    shared.assert_valid_slot(psp, 10)
+    with pytest.raises(HTTPException):
+        shared.assert_valid_slot(psp, 3)
     assert r.status_code == 200
     caps = r.json()["containers"][0]["capabilities"]
     assert caps["max_slots"] == 0
@@ -759,8 +765,7 @@ def test_a_platform_entry_wins_over_the_emulator_fallback():
         "broker_host": "http://192.168.1.10:8000",
         "platforms": {"ngc": "retroarch"},
     }
-    with _streaming(container):
-        assert shared.platform_capabilities("ngc")["max_slots"] == 7
+    assert _resolved(container).capabilities["max_slots"] == 7
 
 
 # ── RetroArch core override ──────────────────────────────────────────────────
@@ -955,30 +960,29 @@ def test_emulator_display_label_names_a_configured_core():
     assert emulator_display_label("retroarch", "snes", None) == "RA Snes9x"
 
 
-def test_an_unconfigured_platform_still_has_no_states():
-    """The fallback keys off a configured container, so a platform nobody
-    streams stays out of the save-state UI."""
-    with _streaming():
-        assert shared.platform_capabilities("psp") == {
-            **NO_CAPABILITIES,
-            "supports_disc_swap": False,
-            "has_manual_disc_swap": False,
-        }
+def test_an_unlisted_platform_and_emulator_have_no_states():
+    """The fallback keys off a known emulator, so anything else stays out of
+    the save-state UI."""
+    assert slot_capabilities("psp") == {
+        **NO_CAPABILITIES,
+        "supports_disc_swap": False,
+        "has_manual_disc_swap": False,
+    }
 
 
 @pytest.mark.parametrize("platform", ["dc", "saturn", "segacd", "turbografx-cd", "dos"])
 def test_the_disc_platforms_support_a_live_swap(platform):
-    assert platform_capabilities(platform)["supports_disc_swap"] is True
+    assert slot_capabilities(platform)["supports_disc_swap"] is True
 
 
 def test_ps2_gets_a_hint_instead_of_a_swap_control():
-    caps = platform_capabilities("ps2")
+    caps = slot_capabilities("ps2")
     assert caps["supports_disc_swap"] is False
     assert caps["has_manual_disc_swap"] is True
 
 
 def test_a_platform_with_no_tray_gets_neither():
-    caps = platform_capabilities("xbox")
+    caps = slot_capabilities("xbox")
     assert caps["supports_disc_swap"] is False
     assert caps["has_manual_disc_swap"] is False
 
@@ -986,7 +990,7 @@ def test_a_platform_with_no_tray_gets_neither():
 def test_disc_swap_does_not_disturb_the_slot_capabilities():
     """The disc flags are an overlay; a platform's slot semantics are
     whatever its own table entry already said."""
-    caps = platform_capabilities("ngc")
+    caps = slot_capabilities("ngc")
     assert caps["max_slots"] == 7
     assert caps["autosave_slot"] == 8
 
@@ -999,10 +1003,10 @@ def test_the_retroarch_autosave_slot_passes_slot_validation():
         "broker_host": "http://192.168.1.10:8000",
         "platforms": {"psp": "retroarch"},
     }
-    with _streaming(container):
-        shared.assert_valid_slot("psp", 10)
-        with pytest.raises(HTTPException):
-            shared.assert_valid_slot("psp", 3)
+    psp = _resolved(container)
+    shared.assert_valid_slot(psp, 10)
+    with pytest.raises(HTTPException):
+        shared.assert_valid_slot(psp, 3)
 
 
 def test_get_config_reports_memory_card_support(client, access_token, rom: Rom):
@@ -1455,26 +1459,6 @@ def test_get_config_lists_a_platform_once_whatever_the_case(client, access_token
         response = client.get("/api/streaming/config", headers=bearer(access_token))
     assert response.status_code == 200
     assert len(response.json()["containers"]) == 1
-
-
-def test_configured_emulator_names_the_container_a_claim_wins(client):
-    """Slot ceilings are read off this emulator, so it has to be the one on the
-    container a claim lands on, not the first record in the file."""
-    with _streaming(
-        {"platform": "ps2", "host": "192.168.1.10:3000", "emulator": "retroarch"},
-        {
-            "platform": "ps2",
-            "host": "http://box:3000",
-            "broker_host": "http://box:8000",
-            "emulator": "pcsx2",
-        },
-    ):
-        assert configured_emulator("ps2") == "pcsx2"
-
-
-def test_configured_emulator_is_empty_without_a_claimable_container(client):
-    with _streaming({"platform": "ps2", "host": "192.168.1.10:3000"}):
-        assert configured_emulator("ps2") == ""
 
 
 # ── Nested platform config ────────────────────────────────────────────────────
@@ -2837,12 +2821,318 @@ def test_the_session_platform_picks_the_config_entry_for_its_container():
         key = _key_of(_first_container("ps2"))
     assert len(grouped[key]) == 2
     for platform in ("ps2", "ngc"):
-        entry = container_for_session(grouped, key, platform)
+        entry = container_for_session(grouped, key, {"platform": platform})
         assert entry is not None
         assert entry.platform == platform
     # A session predating the platform field still resolves to a real entry.
-    assert container_for_session(grouped, key, None) is not None
-    assert container_for_session(grouped, "http://nope:8000", "ps2") is None
+    assert container_for_session(grouped, key, {}) is not None
+    assert (
+        container_for_session(grouped, "http://nope:8000", {"platform": "ps2"}) is None
+    )
+
+
+# ── Several emulators for one platform ────────────────────────────────────────
+
+
+def _psp_on(emulator: str, **overrides: Any) -> dict[str, Any]:
+    """One container's psp entry, sharing its key with every other emulator's."""
+    return {
+        "platform": "psp",
+        "host": "http://192.168.1.10:3000",
+        "broker_host": "http://192.168.1.10:8000",
+        "protocol": "webstation",
+        "emulator": emulator,
+        **overrides,
+    }
+
+
+# A claim lands on the first entry, so reordering them leaves a session on an
+# emulator that a new claim would not get.
+_CLAIMED_ON_PPSSPP = (_psp_on("ppsspp"), _psp_on("retroarch", core="ppsspp"))
+_RETROARCH_FIRST = _CLAIMED_ON_PPSSPP[::-1]
+
+
+def _claim_on_ppsspp(client: TestClient, token: str, rom: Rom) -> StreamingSession:
+    with _streaming(*_CLAIMED_ON_PPSSPP):
+        assert _claim_webstation_ok(client, token, rom.id).status_code == 202
+    return cast(StreamingSession, json.loads(_session_raw(_psp_on("ppsspp"))))
+
+
+def test_the_session_emulator_picks_the_config_entry_for_its_container():
+    with _streaming(
+        _psp_on("ppsspp"),
+        _psp_on("retroarch", core="ppsspp"),
+        _psp_on("retroarch", core="other"),
+        _psp_on("retroarch"),
+    ):
+        grouped = containers_by_key()
+
+    def resolved(**session: Any) -> tuple[str, str | None]:
+        entry = container_for_session(
+            grouped, _key_of(_psp_on("ppsspp")), {"platform": "psp", **session}
+        )
+        assert entry is not None
+        return entry.emulator, entry.core
+
+    assert resolved(emulator="ppsspp", core=None) == ("ppsspp", None)
+    assert resolved(emulator="retroarch", core="other") == ("retroarch", "other")
+    assert resolved(emulator="retroarch", core=None) == ("retroarch", None)
+    # A core that left the config still has its emulator's saves.
+    assert resolved(emulator="retroarch", core="gone") == ("retroarch", "ppsspp")
+    # An older release's record, and an emulator that left the config.
+    assert resolved() == ("ppsspp", None)
+    assert resolved(core="other") == ("ppsspp", None)
+    assert resolved(emulator="gone") == ("ppsspp", None)
+
+
+def test_a_claim_stores_the_emulator_and_core_it_runs(client, access_token):
+    with _streaming(*_RETROARCH_FIRST):
+        _claim_webstation_ok(client, access_token, _rom_on("psp").id)
+    session = json.loads(_session_raw(_psp_on("ppsspp")))
+    assert (session["emulator"], session["core"]) == ("retroarch", "ppsspp")
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_release_ends_the_session_as_its_own_emulator(client, access_token, named):
+    _claim_on_ppsspp(client, access_token, _rom_on("psp"))
+    params = {"container": _key_of(_psp_on("ppsspp"))} if named else {}
+    with _streaming(*_RETROARCH_FIRST), _stub_stop() as stop:
+        r = client.delete(
+            "/api/streaming/sessions/psp", params=params, headers=bearer(access_token)
+        )
+    assert r.json()["status"] == "released"
+    assert stop.call_args.args[0].emulator == "ppsspp"
+
+
+def test_a_force_release_ends_the_session_as_its_own_emulator(client, access_token):
+    _claim_on_ppsspp(client, access_token, _rom_on("psp"))
+    with _streaming(*_RETROARCH_FIRST), _stub_stop() as stop:
+        client.delete("/api/streaming/sessions", headers=bearer(access_token))
+    assert stop.call_args.args[0].emulator == "ppsspp"
+
+
+def test_a_save_and_exit_files_under_the_sessions_own_emulator(
+    client, access_token, exit_pull_queue
+):
+    _claim_on_ppsspp(client, access_token, _rom_on("psp"))
+    with (
+        _streaming(*_RETROARCH_FIRST),
+        patch(
+            "islands.streaming.containers.commands.save_and_exit",
+            return_value=commands.SaveAndExitOutcome(True, 10, True),
+        ) as save_and_exit,
+        patch(
+            "islands.streaming.sync.states.pull_state_to_library", new=AsyncMock()
+        ) as pull_state,
+        patch(
+            "islands.streaming.sync.saves.pull_saves_to_library", new=AsyncMock()
+        ) as pull_saves,
+    ):
+        r = client.post(
+            "/api/streaming/sessions/psp/save-and-exit",
+            json={"slot": 0, "wait": True},
+            headers=bearer(access_token),
+        )
+    assert r.json()["status"] == "ok"
+    assert save_and_exit.call_args.args[0].emulator == "ppsspp"
+    assert pull_state.call_args.args[2].emulator == "ppsspp"
+    # The pull runs after the session is gone, so the job names the emulator.
+    assert exit_pull_queue.enqueue.call_args.kwargs["kwargs"]["emulator"] == "ppsspp"
+    assert pull_saves.call_args.args[2].emulator == "ppsspp"
+
+
+def test_an_exit_pull_and_the_status_keep_the_sessions_own_core(client, access_token):
+    other = _psp_on("retroarch", core="other")
+    with _streaming(other):
+        _claim_webstation_ok(client, access_token, _rom_on("psp").id)
+    with (
+        _streaming(_psp_on("retroarch", core="ppsspp"), other),
+        _stub_stop(),
+        patch(
+            "islands.streaming.sync.saves.pull_saves_to_library", new=AsyncMock()
+        ) as pull_saves,
+    ):
+        status = client.get(
+            "/api/streaming/sessions/psp/status", headers=bearer(access_token)
+        )
+        client.delete("/api/streaming/sessions/psp", headers=bearer(access_token))
+    assert pull_saves.call_args.args[2].core == "other"
+    # The status names a core only beside the tier it warns about.
+    assert status.json()["status"] == "active"
+    assert status.json()["core"] is None
+
+
+def test_a_takeover_ends_the_stale_session_as_its_own_emulator(
+    client, access_token, viewer_access_token
+):
+    rom = _rom_on("psp")
+    _claim_on_ppsspp(client, access_token, rom)
+    _age_session_on(
+        _psp_on("ppsspp"), session_store._STREAMING_SESSION_STALE_SECONDS + 60
+    )
+    with _streaming(*_RETROARCH_FIRST), _stub_stop() as stop:
+        r = _claim_webstation_ok(client, viewer_access_token, rom.id)
+    assert r.status_code == 202
+    assert stop.call_args.args[0].emulator == "ppsspp"
+
+
+def test_reclaiming_ones_own_stale_session_launches_the_emulator_it_stores(
+    client, access_token
+):
+    """The claim was checked against the new first entry, so it must not launch
+    on the emulator the abandoned session ran on."""
+    rom = _rom_on("psp")
+    _claim_on_ppsspp(client, access_token, rom)
+    _age_session_on(
+        _psp_on("ppsspp"), session_store._STREAMING_SESSION_STALE_SECONDS + 60
+    )
+    with (
+        _streaming(*_RETROARCH_FIRST),
+        _stub_stop() as stop,
+        patch(
+            "islands.streaming.containers.webstation.activate",
+            return_value={"url": "/room/x"},
+        ) as activate,
+    ):
+        assert _claim(client, access_token, rom.id).status_code == 202
+    assert stop.call_args.args[0].emulator == "ppsspp"
+    assert activate.call_args.args[0].emulator == "retroarch"
+    session = json.loads(_session_raw(_psp_on("ppsspp")))
+    assert session["emulator"] == "retroarch"
+
+
+@pytest.mark.parametrize(
+    ("route", "command", "answer"),
+    [
+        ("save-state", "save_state", True),
+        ("load-state", "load_state", True),
+        ("save-and-exit", "save_and_exit", commands.SaveAndExitOutcome(True, 10, True)),
+    ],
+)
+def test_state_slots_are_checked_against_the_sessions_emulator(
+    client, access_token, route, command, answer
+):
+    """The first entry's emulator has no state slot, the session's has one."""
+    _claim_on_ppsspp(client, access_token, _rom_on("psp"))
+    with (
+        _streaming(_psp_on("unknown"), _psp_on("ppsspp")),
+        patch(
+            f"islands.streaming.containers.commands.{command}", return_value=answer
+        ) as sent,
+        patch("islands.streaming.sync.states.pull_state_to_library", new=AsyncMock()),
+        patch("islands.streaming.sync.saves.pull_saves_to_library", new=AsyncMock()),
+    ):
+        r = client.post(
+            f"/api/streaming/sessions/psp/{route}",
+            json={"slot": 10},
+            headers=bearer(access_token),
+        )
+    assert r.status_code == 200, r.text
+    assert sent.call_args.args[0].emulator == "ppsspp"
+
+
+def test_the_admin_list_names_the_emulator_a_session_runs(client, access_token):
+    _claim_on_ppsspp(client, access_token, _rom_on("psp"))
+    with _streaming(*_RETROARCH_FIRST):
+        r = client.get("/api/streaming/sessions", headers=bearer(access_token))
+    assert [s["label"] for s in r.json()["sessions"]] == ["PPSSPP"]
+
+
+def test_a_revoked_session_ends_as_its_own_emulator(client, access_token):
+    rom = _rom_on("psp")
+    _claim_on_ppsspp(client, access_token, rom)
+    with (
+        _streaming(*_RETROARCH_FIRST),
+        _stub_stop() as stop,
+        patch("islands.streaming.sessions.revocation.may_play", return_value=False),
+    ):
+        asyncio.run(revocation.enforce_on_games([rom.id]))
+    assert stop.call_args.args[0].emulator == "ppsspp"
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_joining_names_the_emulator_the_session_runs(
+    client, access_token, viewer_access_token, named
+):
+    rom = _rom_on("psp")
+    with _streaming(*_CLAIMED_ON_PPSSPP):
+        with patch(
+            "islands.streaming.containers.webstation.activate",
+            return_value={"url": "/room/x"},
+        ):
+            client.post(
+                "/api/streaming/sessions",
+                json={"rom_id": rom.id, "multiplayer": True},
+                headers=bearer(access_token),
+            )
+    params = {"container": _key_of(_psp_on("ppsspp"))} if named else {}
+    with (
+        _streaming(*_RETROARCH_FIRST),
+        patch(
+            "islands.streaming.containers.webstation.join",
+            return_value={"url": "/room/x"},
+        ),
+    ):
+        r = client.post(
+            "/api/streaming/sessions/psp/join",
+            params=params,
+            headers=bearer(viewer_access_token),
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["label"] == "PPSSPP"
+
+
+def test_an_exit_pull_an_older_backend_queued_takes_the_first_entry(
+    rom: Rom, admin_user: User
+):
+    with (
+        _streaming(*_RETROARCH_FIRST),
+        patch(
+            "islands.streaming.sync.saves.pull_saves_to_library", new=AsyncMock()
+        ) as pull,
+    ):
+        asyncio.run(
+            lifecycle.pull_exit_saves(
+                user_id=admin_user.id,
+                rom_id=rom.id,
+                token="t",
+                container_key=_key_of(_psp_on("ppsspp")),
+                platform="psp",
+                broker_session=None,
+                settled=True,
+            )
+        )
+    assert pull.call_args.args[2].emulator == "retroarch"
+
+
+def test_a_game_swap_keeps_the_emulator_on_the_same_platform_only(
+    client, access_token, admin_user
+):
+    """The host's emulator stays for the platform it was claimed on, and another
+    platform starts on its own first entry."""
+    psp_a, ps2 = _rom_on("psp"), _rom_on("ps2")
+    psp_b = make_rom(psp_a.platform, "psp-rom-b")
+    collection = _collection_of(admin_user, psp_a, psp_b, ps2)
+    ps2_entry = _psp_on("pcsx2", platform="ps2")
+    _claim_on_ppsspp(client, access_token, psp_a)
+    ran = []
+    with (
+        _streaming(*_RETROARCH_FIRST, ps2_entry),
+        patch("islands.streaming.endpoints.swap.enforce_on_games", AsyncMock()),
+    ):
+        _candidates(client, access_token, "psp", collection.id)
+        for platform, game in (("psp", psp_b), ("psp", ps2), ("ps2", psp_a)):
+            with _swap_broker() as fake:
+                r = _swap(client, access_token, platform, game.id)
+            assert r.status_code == 200, r.text
+            session = json.loads(_session_raw(ps2_entry))
+            assert session["emulator"] == fake.swap_in.call_args.kwargs["emulator"]
+            ran.append((fake.swap_out.call_args.args[0].emulator, session["emulator"]))
+    assert ran == [
+        ("ppsspp", "ppsspp"),
+        ("ppsspp", "pcsx2"),
+        ("pcsx2", "retroarch"),
+    ]
 
 
 # ── Container names ───────────────────────────────────────────────────────────
@@ -3363,7 +3653,7 @@ def test_webstation_capabilities_match_the_platform_table(client, access_token):
         response = client.get("/api/streaming/config", headers=bearer(access_token))
     assert response.status_code == 200
     rows = {c["platform"]: c["capabilities"] for c in response.json()["containers"]}
-    assert rows["ps2"] == shared.platform_capabilities("ps2")
+    assert rows["ps2"] == slot_capabilities("ps2", "pcsx2")
 
 
 def _webstation_ps2():
@@ -10888,6 +11178,8 @@ def test_an_exit_save_pull_runs_on_the_streaming_worker(
         "token": mark.token,
         "container_key": container.key,
         "platform": container.platform,
+        "emulator": container.emulator,
+        "core": container.core,
         "broker_session": "b1",
         "settled": True,
         "disc_file_id": 42,

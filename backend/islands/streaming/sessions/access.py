@@ -168,6 +168,15 @@ def session_in_scope(
     return session_platform_matches(session, platform)
 
 
+def claimed_entry(
+    candidate: ResolvedContainer, session: StreamingSession
+) -> ResolvedContainer:
+    """The entry of the candidate's container that its session was claimed under,
+    since another emulator of the same container can serve the platform too."""
+    entries = containers_by_key().get(candidate.key, [])
+    return entry_for_platform(entries, candidate.platform, session) or candidate
+
+
 async def find_session_for_user(
     candidates: list[ResolvedContainer],
     user_id: int,
@@ -193,7 +202,7 @@ async def find_session_for_user(
         if not session_in_scope(session, platform, include_desktop, claimed_at):
             continue
         if session.get("user_id") == user_id:
-            return candidate, session_key, session
+            return claimed_entry(candidate, session), session_key, session
     return None
 
 
@@ -217,11 +226,11 @@ async def resolve_named_container(
     Returns (container, session_key, session), the session being None when the
     container is free or draining.
     """
-    return (
-        named_container(platform, container_key),
-        container_key,
-        await get_live_session(container_key),
-    )
+    container = named_container(platform, container_key)
+    session = await get_live_session(container_key)
+    if session is not None:
+        container = claimed_entry(container, session)
+    return container, container_key, session
 
 
 async def resolve_owned_session(
@@ -249,6 +258,7 @@ async def resolve_owned_session(
         # These routes act on a game; a desktop is reached by naming it.
         if not session_in_scope(session, platform, include_desktop=False):
             continue
+        candidate = claimed_entry(candidate, session)
         if session.get("user_id") == request.user.id:
             return candidate, session_key, session
         others.append((candidate, session_key, session))
