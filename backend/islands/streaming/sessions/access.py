@@ -210,8 +210,8 @@ def named_container(
     platform: str, container_key: str, session: StreamingSession | None = None
 ) -> ResolvedContainer:
     """A container serving a platform, found by key so one in a later pool stays
-    reachable, as the entry its `session` was claimed under. Raises 404 when the
-    key names no such container."""
+    reachable, as the entry its `session` runs under, which a game swap can move
+    to another platform. Raises 404 when the key names no such container."""
     entries = containers_by_key().get(container_key, [])
     candidate = entry_for_platform(entries, platform, session)
     if candidate is None:
@@ -219,7 +219,10 @@ def named_container(
             status_code=404,
             detail=f"No streaming container '{container_key}' for platform '{platform}'",
         )
-    return candidate
+    if session is None:
+        return candidate
+    running = session.get("platform") or platform
+    return entry_for_platform(entries, running, session) or candidate
 
 
 async def resolve_named_container(

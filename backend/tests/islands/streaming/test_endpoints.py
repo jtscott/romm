@@ -3134,6 +3134,73 @@ def test_a_game_swap_keeps_the_emulator_on_the_same_platform_only(
     ]
 
 
+def test_a_named_release_ends_a_swapped_game_as_its_own_platform(
+    client, access_token, admin_user
+):
+    """A tab from before a game swap still names the platform the room started on."""
+    psp, ps2 = _rom_on("psp"), _rom_on("ps2")
+    collection = _collection_of(admin_user, psp, ps2)
+    ps2_entry = _psp_on("pcsx2", platform="ps2", memory_card_sync=True)
+    with _streaming(_psp_on("ppsspp"), ps2_entry):
+        _claim_webstation_ok(client, access_token, psp.id)
+        _candidates(client, access_token, "psp", collection.id)
+        with _swap_broker(), _card_hydrate():
+            assert _swap(client, access_token, "psp", ps2.id).status_code == 200
+        with (
+            _stub_stop() as stop,
+            patch(
+                "islands.streaming.sync.memory_cards.evacuate_card",
+                new=AsyncMock(return_value=False),
+            ) as evacuate,
+        ):
+            r = client.delete(
+                "/api/streaming/sessions/psp",
+                params={"container": _key_of(ps2_entry)},
+                headers=bearer(access_token),
+            )
+    assert r.json()["status"] == "released"
+    assert stop.call_args.args[0].emulator == "pcsx2"
+    evacuate.assert_awaited_once()
+
+
+def test_a_named_release_for_an_unserved_platform_leaves_the_session_alone(
+    client, access_token
+):
+    station = _psp_on("ppsspp")
+    with _streaming(station):
+        _claim_webstation_ok(client, access_token, _rom_on("psp").id)
+        r = client.delete(
+            "/api/streaming/sessions/snes",
+            params={"container": _key_of(station)},
+            headers=bearer(access_token),
+        )
+    assert r.status_code == 404
+    assert _session_raw(station) is not None
+
+
+def test_a_named_release_takes_the_routes_platform_for_a_row_without_one(
+    client, access_token
+):
+    ps2_entry = _psp_on("pcsx2", platform="ps2")
+    with _streaming(_psp_on("ppsspp"), ps2_entry):
+        _claim_webstation_ok(client, access_token, _rom_on("ps2").id)
+        session = json.loads(_session_raw(ps2_entry))
+        del session["platform"], session["emulator"]
+        asyncio.run(
+            async_cache.set(
+                session_store.session_redis_key(_key_of(ps2_entry)),
+                json.dumps(session),
+            )
+        )
+        with _stub_stop() as stop:
+            client.delete(
+                "/api/streaming/sessions/ps2",
+                params={"container": _key_of(ps2_entry)},
+                headers=bearer(access_token),
+            )
+    assert stop.call_args.args[0].emulator == "pcsx2"
+
+
 # ── Container names ───────────────────────────────────────────────────────────
 
 
