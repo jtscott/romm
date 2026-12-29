@@ -704,7 +704,7 @@ async def load_state(
             "description": "No session on this platform matches the request, no container with the given key serves the platform, or the file is not part of the session's rom."
         },
         status.HTTP_409_CONFLICT: {
-            "description": "The session is not running a rom, or several sessions are active on the platform, none of them belonging to the admin caller, and the request names no container; or the session is changing games."
+            "description": "The session is not running a rom, or several sessions are active on the platform, none of them belonging to the admin caller, and the request names no container."
         },
         status.HTTP_502_BAD_GATEWAY: {
             "description": "The broker failed to swap the disc."
@@ -751,10 +751,11 @@ async def swap_disc(
     ok = await asyncio.to_thread(commands.swap_disc, container, disc_path)
     if not ok:
         raise HTTPException(status_code=502, detail="Broker failed to swap disc")
-    await _assert_same_game(session_key, session)
 
     # Resets the TTL as part of the same write.
-    await set_session_disc(session_key, req.file_id, session.get("broker_session_id"))
+    await set_session_disc(
+        session_key, req.file_id, rom_id, session.get("broker_session_id")
+    )
     return SwapDiscResponse(status="ok", file_id=req.file_id, platform=platform)
 
 

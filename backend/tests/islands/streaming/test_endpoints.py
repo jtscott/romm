@@ -4181,7 +4181,7 @@ def test_heartbeat_keeps_a_disc_swap_that_landed_first(client, access_token, rom
         async def find_then_swap(*args, **kwargs):
             # The swap lands after the heartbeat read its copy of the session.
             found = await real_find(*args, **kwargs)
-            await session_store.set_session_disc(session_key, 4242)
+            await session_store.set_session_disc(session_key, 4242, rom.id)
             return found
 
         with patch.object(access, "find_session_for_user", find_then_swap):
@@ -4203,8 +4203,8 @@ def test_each_disc_swap_is_kept_in_the_session_history(rom: Rom):
     sync_cache.set(key, json.dumps({"rom_id": rom.id}))
 
     async def swap_twice() -> None:
-        await session_store.set_session_disc(session_key, 41)
-        await session_store.set_session_disc(session_key, 42)
+        await session_store.set_session_disc(session_key, 41, rom.id)
+        await session_store.set_session_disc(session_key, 42, rom.id)
 
     asyncio.run(swap_twice())
     session = _load_session(key)
@@ -16409,7 +16409,7 @@ def test_run_launch_records_a_directly_booted_disc_without_a_swap(
         rom, admin_user, start_disc_id=None, booted_disc_id=42, set_disc=set_disc
     )
     restore.assert_not_called()
-    set_disc.assert_awaited_once_with("k1", 42, "s1")
+    set_disc.assert_awaited_once_with("k1", 42, rom.id, "s1")
 
 
 # ── _restore_session_disc (direct) ──────────────────────────────────────────
@@ -16454,6 +16454,24 @@ def test_restore_session_disc_swaps_and_records_the_disc(admin_user: User):
     assert swap.call_args.args[1].endswith(disc.full_path)
     raw = _session_raw(container)
     assert json.loads(raw)["disc_file_id"] == disc.id
+
+
+def test_restore_session_disc_records_nothing_on_a_game_swapped_in_meanwhile(
+    admin_user: User,
+):
+    """The broker holds the disc until the game runs, long enough for a swap."""
+    rom = _rom_on("dc")
+    disc = _add_rom_file(rom, "Game (Disc 2).chd")
+    next_game = make_rom(rom.platform, "dc-rom-b")
+    container = _container_for(rom)
+    session_key = _session_for(container, rom, admin_user)
+    with _swap_ends_during_the_command("swap_disc", container, next_game.id):
+        asyncio.run(
+            states.restore_session_disc(
+                rom.id, _resolved(container), session_key, file_id=disc.id
+            )
+        )
+    assert "disc_file_id" not in json.loads(_session_raw(container))
 
 
 def test_restore_session_disc_refuses_a_file_from_another_rom(
@@ -17639,8 +17657,8 @@ def test_a_disc_is_not_recorded_once_a_swap_changed_the_game(client, access_toke
                 headers=bearer(access_token),
             )
         after = json.loads(_session_raw(station))
+    assert r.status_code == 200
     assert "disc_file_id" not in after
-    assert r.status_code == 409
 
 
 def test_a_release_ends_the_game_an_earlier_swap_left(client, access_token):

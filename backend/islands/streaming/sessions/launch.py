@@ -344,7 +344,7 @@ async def run_launch(
 
     if booted_disc_id is not None:
         await set_session_disc(
-            session_key, booted_disc_id, session["broker_session_id"]
+            session_key, booted_disc_id, rom.id, session["broker_session_id"]
         )
         return
 

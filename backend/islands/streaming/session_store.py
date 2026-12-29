@@ -628,23 +628,27 @@ async def release_own_session(session_key: str, claim: StreamingSession) -> bool
 
 
 async def set_session_disc(
-    session_key: str, file_id: int, broker_session_id: str | None = None
+    session_key: str,
+    file_id: int,
+    rom_id: int,
+    broker_session_id: str | None = None,
 ) -> None:
     """Record the disc a session is now running.
 
-    The write only lands on the claim it was made for. A swap can outlive that
-    claim: the broker holds it until the game is up, by which time the key can
-    be the short drain marker save-and-exit leaves behind, or a fresh claim by
-    someone else. Writing either would stamp the wrong disc, and the drain
-    marker would come back with a six-hour TTL that no release path owns.
+    The write only lands on the claim and the game (`rom_id`) it was made for. A
+    disc swap can outlive both: the broker holds it until the game is up, by
+    which time the key can be the short drain marker save-and-exit leaves behind,
+    a fresh claim by someone else, or the same claim after a game swap. Writing
+    any of them would stamp the wrong disc, and the drain marker would come back
+    with a six-hour TTL that no release path owns.
 
     Best-effort: the disc is already in the tray by the time this runs, so a
     key that could not be written costs the next state capture its disc, not
     the swap the player asked for.
     """
 
-    def _still_the_same_claim(session: StreamingSession) -> bool:
-        if session.get("draining"):
+    def _still_the_same_game(session: StreamingSession) -> bool:
+        if session.get("draining") or session.get("rom_id") != rom_id:
             return False
         return (
             broker_session_id is None
@@ -663,7 +667,7 @@ async def set_session_disc(
 
     try:
         written = await mutate_session(
-            session_key, _swapped, require=_still_the_same_claim
+            session_key, _swapped, require=_still_the_same_game
         )
     except StreamingSessionContended:
         written = None

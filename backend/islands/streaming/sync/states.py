@@ -886,6 +886,6 @@ async def restore_session_disc(
     if not await asyncio.to_thread(commands.swap_disc, container, disc_path):
         log.warning("resume: could not restore disc %s", rom_file.file_name)
         return False
-    await set_session_disc(session_key, file_id, broker_session_id)
+    await set_session_disc(session_key, file_id, rom_id, broker_session_id)
     log.info("resume: restored disc %s", rom_file.file_name)
     return True
