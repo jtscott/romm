@@ -192,18 +192,28 @@ async def save_and_exit_session(
     target = await access.resolve_claim(
         platform, request, container_key, claimed_at, game_only=True
     )
-    if target is None:
-        return SaveAndExitResponse(
-            status="not_found", saved=False, platform=platform, released=True
-        )
-    container, session_key, session = target
-    if req.slot:
-        assert_valid_slot(container, req.slot)
-    # A swap mid-launch would carry on into a container the exit frees.
-    async with game_swap.room_held(session_key):
-        return await _save_and_exit(
-            request, platform, req, container, session_key, session
-        )
+    if target is not None:
+        _, session_key, session = target
+        # A swap mid-launch would carry on into a container the exit frees.
+        async with game_swap.room_held(session_key):
+            # Again under the lock, since a swap that just ended changed the game.
+            target = await access.resolve_claim(
+                platform,
+                request,
+                session_key,
+                session.get("claimed_at"),
+                game_only=True,
+            )
+            if target is not None:
+                container, session_key, session = target
+                if req.slot:
+                    assert_valid_slot(container, req.slot)
+                return await _save_and_exit(
+                    request, platform, req, container, session_key, session
+                )
+    return SaveAndExitResponse(
+        status="not_found", saved=False, platform=platform, released=True
+    )
 
 
 async def _save_and_exit(
@@ -474,7 +484,11 @@ async def join_session(
     # join must not land between that check and the launch.
     async with game_swap.room_held(candidate.key):
         current = await get_live_session(candidate.key)
-        if current is None or not same_claim(current, session):
+        if (
+            current is None
+            or not same_claim(current, session)
+            or not session_platform_matches(current, platform)
+        ):
             raise HTTPException(status_code=404, detail=not_found)
         session = current
 
@@ -762,10 +776,17 @@ async def release_session(
     )
     if target is None:
         return ReleaseSessionResponse(status="not_found", platform=platform)
-    container, session_key, session = target
+    _, session_key, session = target
 
     # A swap mid-launch would carry on into a container this frees.
     async with game_swap.room_held(session_key):
+        # Again under the lock, since a swap that just ended changed the game.
+        target = await access.resolve_claim(
+            platform, request, session_key, session.get("claimed_at"), game_only=False
+        )
+        if target is None:
+            return ReleaseSessionResponse(status="not_found", platform=platform)
+        container, session_key, session = target
         proceed, token = await lifecycle.drain_for_teardown(session_key, session)
     if not proceed:
         return ReleaseSessionResponse(status="released", platform=platform)

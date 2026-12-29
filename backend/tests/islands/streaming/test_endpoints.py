@@ -17556,6 +17556,92 @@ def test_swap_game_files_the_outgoing_game_an_earlier_swap_left(
     assert fake.pull_state.await_args.args[2].emulator == "dolphin"
 
 
+def test_a_release_ends_the_game_an_earlier_swap_left(client, access_token):
+    ngc = _rom_on("ngc")
+    with _streaming(_swap_station()):
+        _claim_webstation_ok(client, access_token, _rom_on("ps2").id)
+        with (
+            _swap_ends_before_the_lock(
+                rom_id=ngc.id, platform="ngc", emulator="dolphin"
+            ),
+            _stub_stop() as stop,
+            patch(
+                "islands.streaming.sync.saves.pull_saves_to_library", new=AsyncMock()
+            ) as pull_saves,
+        ):
+            r = client.delete(
+                "/api/streaming/sessions/ps2", headers=bearer(access_token)
+            )
+    assert r.json()["status"] == "released"
+    assert stop.call_args.args[0].emulator == "dolphin"
+    assert pull_saves.call_args.args[1] == ngc.id
+    assert pull_saves.call_args.args[2].emulator == "dolphin"
+
+
+def test_a_save_and_exit_files_the_game_an_earlier_swap_left(client, access_token):
+    ps2_a = _rom_on("ps2")
+    ps2_b = make_rom(ps2_a.platform, "ps2-rom-b")
+    with _streaming(_swap_station()):
+        _claim_webstation_ok(client, access_token, ps2_a.id)
+        with (
+            _swap_ends_before_the_lock(rom_id=ps2_b.id),
+            patch(
+                "islands.streaming.containers.commands.save_and_exit",
+                return_value=commands.SaveAndExitOutcome(True, 10, True),
+            ),
+            patch(
+                "islands.streaming.sync.states.pull_state_to_library", new=AsyncMock()
+            ) as pull_state,
+            patch(
+                "islands.streaming.sync.saves.pull_saves_to_library", new=AsyncMock()
+            ) as pull_saves,
+        ):
+            r = client.post(
+                "/api/streaming/sessions/ps2/save-and-exit",
+                json={"slot": 0, "wait": True},
+                headers=bearer(access_token),
+            )
+    assert r.json()["status"] == "ok"
+    assert pull_state.call_args.args[1] == ps2_b.id
+    assert pull_saves.call_args.args[1] == ps2_b.id
+
+
+def test_a_save_and_exit_skips_another_platforms_game_an_earlier_swap_left(
+    client, access_token
+):
+    """It acts on a game of its own platform only, as when the swap ended first."""
+    station = _swap_station()
+    with _streaming(station):
+        _claim_webstation_ok(client, access_token, _rom_on("ps2").id)
+        with (
+            _swap_ends_before_the_lock(platform="ngc", emulator="dolphin"),
+            patch(
+                "islands.streaming.containers.commands.save_and_exit",
+                return_value=commands.SaveAndExitOutcome(True, 10, True),
+            ) as save_and_exit,
+        ):
+            r = client.post(
+                "/api/streaming/sessions/ps2/save-and-exit",
+                json={"slot": 0, "wait": True},
+                headers=bearer(access_token),
+            )
+    assert r.json()["status"] == "not_found"
+    save_and_exit.assert_not_called()
+
+
+def test_a_join_refuses_the_platform_an_earlier_swap_left(
+    client, access_token, viewer_access_token
+):
+    with _streaming(_swap_station()):
+        _claim_multiplayer(client, access_token, _rom_on("ps2").id)
+        with (
+            _swap_ends_before_the_lock(platform="ngc", emulator="dolphin"),
+            _joined_room(),
+        ):
+            r = _join(client, viewer_access_token, "ps2")
+    assert r.status_code == 404
+
+
 def test_join_refuses_while_a_swap_runs(client, access_token, viewer_access_token):
     """During the swap-out the session still names the old game, so only the
     lock keeps a join from landing after the next game's guest check."""
