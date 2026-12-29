@@ -15427,6 +15427,18 @@ def test_joinable_keeps_the_containers_own_label(
     assert body["sessions"][0]["label"] == "My Box"
 
 
+def test_joinable_names_the_emulator_the_session_runs(
+    client, access_token, viewer_access_token
+):
+    """A container without a label of its own is named after its session's
+    emulator, not the one its first entry lists."""
+    with _streaming(_swap_station()):
+        _claim_multiplayer(client, access_token, _rom_on("ngc").id)
+        body = _joinable(client, viewer_access_token).json()
+
+    assert [s["label"] for s in body["sessions"]] == ["Dolphin"]
+
+
 def test_joinable_carries_the_rom_cover_and_platform(
     client, access_token, viewer_access_token, rom: Rom
 ):

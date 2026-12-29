@@ -17,6 +17,7 @@ from handler.database import (
 )
 from islands.streaming.config import (
     ResolvedContainer,
+    container_for_session,
     containers_by_key,
     emulator_labels,
     first_claim_targets,
@@ -35,6 +36,7 @@ from islands.streaming.responses import (
     StreamStatePicksSchema,
 )
 from islands.streaming.session_store import (
+    StreamingSession,
     iter_live_sessions,
 )
 from islands.streaming.sessions import access
@@ -45,14 +47,17 @@ router = APIRouter()
 
 
 def _joinable_container_label(
-    grouped: dict[str, list[ResolvedContainer]], container_key: str
+    grouped: dict[str, list[ResolvedContainer]],
+    container_key: str,
+    session: StreamingSession,
 ) -> str | None:
-    """What to call the box a joinable session runs on. The container's own
-    label, not the per-platform one: the row names a container, not a game."""
-    entries = grouped.get(container_key)
-    if not entries:
+    """What to call the box a joinable session runs on: the container's own
+    label, or without one the label of the entry the session runs, as a join
+    names it."""
+    entry = container_for_session(grouped, container_key, session)
+    if entry is None:
         return None
-    return entries[0].container_label or entries[0].label
+    return grouped[container_key][0].container_label or entry.label
 
 
 # One check per platform; past this many, a config waits a second timeout.
@@ -227,7 +232,7 @@ async def list_joinable_sessions(
         sessions.append(
             JoinableSessionSchema(
                 container=container_key,
-                label=_joinable_container_label(grouped, container_key),
+                label=_joinable_container_label(grouped, container_key, s),
                 platform=s.get("platform"),
                 rom_id=s.get("rom_id"),
                 rom_name=s.get("rom_name"),
