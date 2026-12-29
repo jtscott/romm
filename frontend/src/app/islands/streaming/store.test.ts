@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import type { SaveSchema } from "@/__generated__";
 import streamingApi, {
   type JoinableSession,
 } from "@/app/islands/streaming/api";
-import { useStreamingStore } from "@/app/islands/streaming/store";
+import { choiceKey, useStreamingStore } from "@/app/islands/streaming/store";
+import { saveFixture } from "@/app/utils/assets.fixtures";
+import { detailedRomFixture, romFixture } from "@/app/utils/rom.fixtures";
 
 vi.mock("@/app/islands/streaming/api", () => ({
   default: {
@@ -52,27 +55,28 @@ describe("platformCapabilities disc flags", () => {
 });
 
 describe("several emulators for one platform", () => {
-  it("lists them all, the first as the platform's default", () => {
+  const container = (platform: string, emulator: string) => ({
+    platform,
+    host: "http://x",
+    label: emulator,
+    emulator,
+    supports_memory_cards: false,
+    supports_save_picker: true,
+    resumes_from_archive: false,
+    supports_live_states: false,
+    import_kinds: [],
+    capabilities: {
+      max_slots: 0,
+      has_autosave: false,
+      autosave_slot: 0,
+      has_memory_card: false,
+      supports_disc_swap: false,
+      has_manual_disc_swap: false,
+    },
+  });
+
+  function xboxStore() {
     const store = useStreamingStore();
-    const container = (platform: string, emulator: string) => ({
-      platform,
-      host: "http://x",
-      label: emulator,
-      emulator,
-      supports_memory_cards: false,
-      supports_save_picker: true,
-      resumes_from_archive: false,
-      supports_live_states: false,
-      import_kinds: [],
-      capabilities: {
-        max_slots: 0,
-        has_autosave: false,
-        autosave_slot: 0,
-        has_memory_card: false,
-        supports_disc_swap: false,
-        has_manual_disc_swap: false,
-      },
-    });
     store.config = {
       enabled: true,
       emulator_labels: {},
@@ -82,12 +86,57 @@ describe("several emulators for one platform", () => {
         container("xbox", "xbased"),
       ],
     };
+    return store;
+  }
+
+  it("lists them all, the first as the platform's default", () => {
+    const store = xboxStore();
     const names = store.containersForPlatform("XBOX").map((c) => c.emulator);
     expect(names).toEqual(["xemu", "xbased"]);
     expect(store.containerForPlatform("xbox")?.emulator).toBe("xemu");
 
     store.config = { ...store.config, enabled: false };
     expect(store.containersForPlatform("xbox")).toEqual([]);
+  });
+
+  it("starts a game on the emulator picked, or else last saved with", () => {
+    const store = xboxStore();
+    const saved = (id: number, emulator: string, day: string) =>
+      saveFixture({
+        id,
+        emulator,
+        file_name: `Halo [${emulator}].saves.zip`,
+        updated_at: `2026-09-${day}T00:00:00`,
+      });
+    const rom = (user_saves: SaveSchema[]) =>
+      detailedRomFixture({ id: 3, platform_slug: "xbox", user_saves });
+    const startsOn = (user_saves: SaveSchema[]) =>
+      store.containerForRom(rom(user_saves))?.emulator;
+    const saves = [saved(1, "xemu", "14"), saved(2, "xbased", "15")];
+
+    expect(startsOn([])).toBe("xemu");
+    expect(startsOn(saves)).toBe("xbased");
+
+    store.pickedEmulators.set(3, choiceKey(container("xbox", "xemu")));
+    expect(startsOn(saves)).toBe("xemu");
+
+    store.reset();
+    expect(store.pickedEmulators.size).toBe(0);
+  });
+
+  it("names none for a gallery record, unless there is one or a pick", () => {
+    const store = xboxStore();
+    const xbox = romFixture({ id: 3, platform_slug: "xbox" });
+
+    expect(store.containerForRom(xbox)).toBeNull();
+    expect(
+      store.containerForRom(romFixture({ id: 4, platform_slug: "dc" }))
+        ?.emulator,
+    ).toBe("flycast");
+    store.pickedEmulators.set(3, "gone|");
+    expect(store.containerForRom(xbox)).toBeNull();
+    store.pickedEmulators.set(3, choiceKey(container("xbox", "xbased")));
+    expect(store.containerForRom(xbox)?.emulator).toBe("xbased");
   });
 });
 

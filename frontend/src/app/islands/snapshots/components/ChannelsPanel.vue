@@ -218,7 +218,9 @@ const missingSaveIds = computed(() => {
 const canStreamTarget = computed(() => {
   if (!canPlayStream.value) return false;
   if (
-    !supportsLanes(streamingStore.containerForPlatform(props.rom.platform_slug))
+    !streamingStore
+      .containersForPlatform(props.rom.platform_slug)
+      .some(supportsLanes)
   ) {
     return false;
   }

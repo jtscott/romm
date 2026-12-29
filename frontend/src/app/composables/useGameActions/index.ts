@@ -132,10 +132,10 @@ export function useGameActions(
 
   // Names the box the session runs on, so a library served by more than one
   // container says which the button reaches.
-  const streamLabel = computed(
-    () =>
-      streamingStore.containerLabelForPlatform(getRom()?.platform_slug) ?? "",
-  );
+  const streamLabel = computed(() => {
+    const container = streamingStore.containerForRom(getRom());
+    return container?.label || container?.emulator || "";
+  });
 
   // Asked for here so every surface offering Join has the list, not just the
   // game details page. The store collapses concurrent callers into one request

@@ -51,6 +51,8 @@ const mocks = vi.hoisted(() => ({
   capabilities: {} as Record<string, unknown>,
   // Reactive once the store mock loads, so a test can turn streaming off.
   streamingOff: { value: false },
+  // Reactive likewise.
+  pickedEmulators: new Map<number, string>(),
   presenceTick: null as (() => Promise<void>) | null,
   presenceRom: null as (() => number | undefined) | null,
   playSession: { start: vi.fn(), flush: vi.fn() },
@@ -139,13 +141,15 @@ vi.mock("@/app/stores/galleryRoms", () => ({
 }));
 
 vi.mock("@/app/islands/streaming/store", async (importOriginal) => {
-  const { ref } = await import("vue");
+  const { reactive, ref } = await import("vue");
   mocks.streamingOff = ref(false);
+  mocks.pickedEmulators = reactive(new Map());
   const actual =
     await importOriginal<typeof import("@/app/islands/streaming/store")>();
   return {
     ...actual,
     useStreamingStore: () => ({
+      pickedEmulators: mocks.pickedEmulators,
       claimSession: mocks.claimSession,
       // A test can hand each platform its own station; otherwise every
       // platform shares the one container.
@@ -456,6 +460,7 @@ describe("Stream emulator buttons", () => {
 
   afterEach(() => {
     mocks.choices = null;
+    mocks.pickedEmulators.clear();
   });
 
   it("shows the plain row and names no emulator when there is only one", async () => {
@@ -488,6 +493,64 @@ describe("Stream emulator buttons", () => {
 
     expect(active(wrapper)).toEqual([false, true]);
     expect(wrapper.findAll(".r-stream__last-save")).toHaveLength(2);
+  });
+
+  it("keeps the one clicked when the page is opened again", async () => {
+    const saves = [saved(1, "xemu", "14")];
+    const first = await open(saves);
+    await buttons(first)[1]!.trigger("click");
+    first.unmount();
+
+    expect(active(await open(saves))).toEqual([false, true]);
+  });
+
+  it("takes a channel link's emulator as the pick once the game starts", async () => {
+    mocks.query = { channel: "lane-a" };
+    const wrapper = await open(
+      [saved(1, "xbased", "15")],
+      [xemu, xbased],
+      [
+        channelFixture({
+          id: "lane-a",
+          is_own: true,
+          is_hardcore: false,
+          current_snapshot_id: 20,
+          current: snapshotFixture({
+            id: 20,
+            channel_id: "lane-a",
+            save: {
+              ...snapshotFixture().save!,
+              file_name: "Halo [xemu].saves.zip",
+              emulator: "xemu",
+            },
+          }),
+        }),
+      ],
+    );
+    expect(active(wrapper)).toEqual([true, false]);
+    expect(mocks.pickedEmulators.size).toBe(0);
+
+    await play(wrapper);
+    await flushPromises();
+    expect(mocks.pickedEmulators.size).toBe(0);
+    await launchReady();
+    expect(mocks.pickedEmulators.get(3)).toBe("xemu|");
+  });
+
+  it("takes the running emulator as the pick of a game swapped in", async () => {
+    mocks.pickedEmulators.set(3, "xbased|");
+    mocks.pickedEmulators.set(99, "xemu|");
+    const wrapper = await open([]);
+    await play(wrapper);
+    await launchReady();
+    mocks.socketHandlers["streaming:swap-phase"]!({
+      platform: "gba",
+      ...CLAIM,
+      phase: "ready",
+      rom_id: 99,
+    });
+    await flushPromises();
+    expect(mocks.pickedEmulators.get(99)).toBe("xbased|");
   });
 
   it("counts a save another emulator can take over for its writer only", async () => {

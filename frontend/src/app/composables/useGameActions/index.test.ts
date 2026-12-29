@@ -79,13 +79,7 @@ vi.mock("@/app/stores/roms", () => ({
 vi.mock("@/app/islands/streaming/store", () => ({
   useStreamingStore: () => ({
     containerForPlatform: () => streamContainer.value,
-    containerLabelForPlatform: () => {
-      const c = streamContainer.value as {
-        label?: string;
-        emulator?: string;
-      } | null;
-      return c ? c.label || c.emulator || null : null;
-    },
+    containerForRom: () => streamContainer.value,
     joinableForRom: () => joinableSession.value,
     fetchJoinableSessions: vi.fn(),
   }),

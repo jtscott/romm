@@ -83,8 +83,12 @@ import StreamStage from "@/app/islands/streaming/components/StreamStage.vue";
 import {
   type SessionStatus,
   type SessionTermination,
-  BROKER_ARCHIVE_SUFFIX,
+  archivesOf,
+  choiceKey,
+  newestFirst,
+  newestSaveOf,
   snapshotBootBlocker,
+  startingContainer,
   supportsLanes,
   useStreamingStore,
 } from "@/app/islands/streaming/store";
@@ -286,39 +290,46 @@ watch(playerState, (state) =>
 // Pinned at claim, so a permission refresh that turns streaming off mid-game
 // leaves the session its controls until it ends.
 const heldContainer = shallowRef<StreamingContainer | null>(null);
+// The emulator a channel or snapshot link needs. Not the player's pick until
+// the game starts on it.
+const linkedEmulator = ref<string>();
 const emulatorChoices = computed(() =>
   rom.value ? streamingStore.containersForPlatform(sessionPlatform.value) : [],
 );
 
-function choiceKey(choice: StreamingContainer): string {
-  return `${choice.emulator}|${choice.core ?? ""}`;
-}
-
-// The emulator the player clicked, null until they do.
-const pickedEmulator = ref<string | null>(null);
-
-// Without a click, the emulator that wrote the player's newest save.
 const container = computed<StreamingContainer | null>(() => {
   if (heldContainer.value) return heldContainer.value;
-  const choices = emulatorChoices.value;
-  if (isJoining || choices.length < 2) return choices[0] ?? null;
-  const picked = choices.find((c) => choiceKey(c) === pickedEmulator.value);
-  if (picked) return picked;
-  const newest = choices.map(newestSaveOf);
-  const last = allSaves.value.find((s) => newest.includes(s)) ?? null;
-  return (last && choices[newest.indexOf(last)]) ?? choices[0]!;
+  if (isJoining || !rom.value) return emulatorChoices.value[0] ?? null;
+  return startingContainer(
+    emulatorChoices.value,
+    allSaves.value,
+    linkedEmulator.value ?? streamingStore.pickedEmulators.get(rom.value.id),
+  );
 });
+
+// What a game was last played on is its pick, also after a link or a swap.
+watch(
+  [heldContainer, () => swappedRomId.value ?? rom.value?.id, gameRunning],
+  ([held, romId, running]) => {
+    if (!held || !romId || !running || isJoining) return;
+    linkedEmulator.value = undefined;
+    streamingStore.pickedEmulators.set(romId, choiceKey(held));
+  },
+);
 
 /** What a claim names, or nothing where the platform has a single emulator. */
 const emulatorChoice = computed(() =>
   emulatorChoices.value.length > 1 ? (container.value ?? undefined) : undefined,
 );
 
-function chooseEmulator(choice: StreamingContainer): void {
+function chooseEmulator(choice: StreamingContainer, fromLink = false): void {
+  if (!rom.value) return;
   const shown = container.value && choiceKey(container.value);
+  const picked = choiceKey(choice);
+  linkedEmulator.value = fromLink ? picked : undefined;
   // Even when it is already shown, or a newer save elsewhere would move it.
-  pickedEmulator.value = choiceKey(choice);
-  if (shown === pickedEmulator.value) return;
+  if (!fromLink) streamingStore.pickedEmulators.set(rom.value.id, picked);
+  if (shown === picked) return;
   // Saves, states and cards belong to the emulator, so its own defaults apply.
   savePick.value = null;
   selectedState.value = null;
@@ -409,29 +420,13 @@ const showManualDiscHint = computed(
 // all_user_states carries), newest-first from the backend.
 const selectedState = ref<UserStateSchema | null>(null);
 
-// Every save, whichever emulator wrote it, newest write first: updated_at,
-// since the web player writes into its existing row.
-const allSaves = computed<SaveSchema[]>(() => {
-  if (!rom.value) return [];
-  return [...(rom.value.user_saves ?? [])].sort(
-    (a, b) =>
-      new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime() ||
-      b.id - a.id,
-  );
-});
-
-// Only a broker's archive carries the layout its emulator restores natively.
-function archivesOf(...emulators: (string | null | undefined)[]): SaveSchema[] {
-  const keys = emulators.map(emulatorKey).filter(Boolean);
-  return allSaves.value.filter(
-    (s) =>
-      keys.includes(emulatorKey(s.emulator)) &&
-      s.file_name.toLowerCase().endsWith(BROKER_ARCHIVE_SUFFIX),
-  );
-}
+// Every save, whichever emulator wrote it, newest first.
+const allSaves = computed<SaveSchema[]>(() =>
+  newestFirst(rom.value?.user_saves ?? []),
+);
 
 const nativeRestorableSaves = computed<SaveSchema[]>(() =>
-  archivesOf(container.value?.emulator),
+  archivesOf(allSaves.value, container.value?.emulator),
 );
 
 // A foreign save is only on offer where the broker declares it can import one,
@@ -439,37 +434,20 @@ const nativeRestorableSaves = computed<SaveSchema[]>(() =>
 const pickableSaves = computed<SaveSchema[]>(() =>
   container.value?.import_kinds.includes("save")
     ? allSaves.value
-    : archivesOf(container.value?.emulator, container.value?.adopts_saves_of),
+    : archivesOf(
+        allSaves.value,
+        container.value?.emulator,
+        container.value?.adopts_saves_of,
+      ),
 );
-
-// This emulator's own newest, unless RetroArch can import a newer bare .srm,
-// as the backend picks too.
-function newestSaveOf(choice: StreamingContainer): SaveSchema | null {
-  // A row whose file vanished can't boot, however recently sync touched it.
-  const native =
-    archivesOf(choice.emulator).find((s) => !s.missing_from_fs) ?? null;
-  if (
-    emulatorKey(choice.emulator) !== "retroarch" ||
-    !choice.import_kinds.includes("save")
-  )
-    return native;
-  // allSaves is newest first, so the first match is the newer of the two.
-  return (
-    allSaves.value.find(
-      (s) =>
-        s === native ||
-        (!s.missing_from_fs && s.file_name.toLowerCase().endsWith(".srm")),
-    ) ?? null
-  );
-}
 
 // The one the claim restores when it names none. An emulator without a save of
 // its own can start from another's, which its broker converts.
 const newestSave = computed<SaveSchema | null>(() => {
   if (!container.value) return null;
   return (
-    newestSaveOf(container.value) ??
-    archivesOf(container.value.adopts_saves_of).find(
+    newestSaveOf(allSaves.value, container.value) ??
+    archivesOf(allSaves.value, container.value.adopts_saves_of).find(
       (s) => !s.missing_from_fs,
     ) ??
     null
@@ -785,7 +763,7 @@ async function applyLaunchQuery(freshConfig: Promise<void>): Promise<void> {
     return;
   }
 
-  chooseEmulator(choice);
+  chooseEmulator(choice, true);
   querySnapshot.value = snapshot;
   statePreselected.value = true;
   selectedState.value = null;
@@ -2768,11 +2746,14 @@ onBeforeUnmount(() => {
               <RIcon icon="mdi-gamepad-variant-outline" size="16" />
               <span class="r-stream__fact-label">
                 {{ t("play.emulator") }}
-                <span v-if="newestSaveOf(choice)" class="r-stream__last-save">
+                <span
+                  v-if="newestSaveOf(allSaves, choice)"
+                  class="r-stream__last-save"
+                >
                   {{
                     t("play.last-save", {
                       when: formatRelativeDate(
-                        newestSaveOf(choice)!.updated_at,
+                        newestSaveOf(allSaves, choice)!.updated_at,
                       ),
                     })
                   }}
@@ -3401,6 +3382,7 @@ onBeforeUnmount(() => {
   min-height: var(--r-touch-target);
   padding: 8px 12px;
   text-align: start;
+  white-space: normal;
 }
 .r-stream__emulator[aria-pressed="true"] {
   border-color: var(--r-color-brand-primary);

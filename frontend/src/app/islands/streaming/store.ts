@@ -1,6 +1,6 @@
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
-import type { SnapshotSchema } from "@/__generated__";
+import type { SaveSchema, SnapshotSchema } from "@/__generated__";
 import streamingApi from "@/app/islands/streaming/api";
 import type {
   EmulatorChoice,
@@ -12,6 +12,7 @@ import type {
   StreamingConfig,
   StreamingContainer,
 } from "@/app/islands/streaming/api";
+import type { DetailedRom, SimpleRom } from "@/app/stores/roms";
 import { emulatorKey, emulatorLabelFrom } from "@/app/utils/assets";
 
 export type {
@@ -84,6 +85,71 @@ export function supportsLanes(
   return !!container?.supports_save_picker && !container.supports_memory_cards;
 }
 
+export function choiceKey(choice: StreamingContainer): string {
+  return `${choice.emulator}|${choice.core ?? ""}`;
+}
+
+/** Newest write first: updated_at, since the web player writes into its existing row. */
+export function newestFirst(saves: SaveSchema[]): SaveSchema[] {
+  return [...saves].sort(
+    (a, b) =>
+      new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime() ||
+      b.id - a.id,
+  );
+}
+
+/** The saves holding a broker's archive, which only its emulator restores natively. */
+export function archivesOf(
+  saves: SaveSchema[],
+  ...emulators: (string | null | undefined)[]
+): SaveSchema[] {
+  const keys = emulators.map(emulatorKey).filter(Boolean);
+  return saves.filter(
+    (s) =>
+      keys.includes(emulatorKey(s.emulator)) &&
+      s.file_name.toLowerCase().endsWith(BROKER_ARCHIVE_SUFFIX),
+  );
+}
+
+/**
+ * An emulator's own newest of `saves` (newest first), unless RetroArch can
+ * import a newer bare .srm, as the backend picks too.
+ */
+export function newestSaveOf(
+  saves: SaveSchema[],
+  choice: StreamingContainer,
+): SaveSchema | null {
+  // A row whose file vanished can't boot, however recently sync touched it.
+  const native =
+    archivesOf(saves, choice.emulator).find((s) => !s.missing_from_fs) ?? null;
+  if (
+    emulatorKey(choice.emulator) !== "retroarch" ||
+    !choice.import_kinds.includes("save")
+  )
+    return native;
+  return (
+    saves.find(
+      (s) =>
+        s === native ||
+        (!s.missing_from_fs && s.file_name.toLowerCase().endsWith(".srm")),
+    ) ?? null
+  );
+}
+
+/** The emulator a game starts on: the one picked, or else the one that wrote its newest save. */
+export function startingContainer(
+  choices: StreamingContainer[],
+  saves: SaveSchema[],
+  picked: string | undefined,
+): StreamingContainer | null {
+  if (choices.length < 2) return choices[0] ?? null;
+  const pick = choices.find((c) => choiceKey(c) === picked);
+  if (pick) return pick;
+  const newest = choices.map((c) => newestSaveOf(saves, c));
+  const last = saves.find((s) => newest.includes(s));
+  return (last && choices[newest.indexOf(last)]) ?? choices[0]!;
+}
+
 // ── Store ─────────────────────────────────────────────────────────────────────
 
 export const useStreamingStore = defineStore("streaming", () => {
@@ -131,6 +197,25 @@ export const useStreamingStore = defineStore("streaming", () => {
     const container = containerForPlatform(slug);
     if (!container) return null;
     return container.label || container.emulator || null;
+  }
+
+  // The emulator last picked per game, so every page names the same one.
+  const pickedEmulators = ref(new Map<number, string>());
+
+  /**
+   * The container a launch of `rom` starts on. Null as well where the platform
+   * has several and a gallery record, which carries no saves, can't tell which.
+   */
+  function containerForRom(
+    rom: SimpleRom | DetailedRom | null | undefined,
+  ): StreamingContainer | null {
+    if (!rom) return null;
+    const choices = containersForPlatform(rom.platform_slug);
+    const picked = pickedEmulators.value.get(rom.id);
+    const saves = (rom as Partial<DetailedRom>).user_saves;
+    const known = saves || choices.some((c) => choiceKey(c) === picked);
+    if (choices.length > 1 && !known) return null;
+    return startingContainer(choices, newestFirst(saves ?? []), picked);
   }
 
   /** The backend's display name for an emulator id, or else the id as it stands. */
@@ -210,12 +295,13 @@ export const useStreamingStore = defineStore("streaming", () => {
     return request;
   }
 
-  /** Forget the config on logout; the next account asks for its own. */
+  /** Forget the config and the picks on logout; the next account asks for its own. */
   function reset(): void {
     configGeneration++;
     configRequest = null;
     config.value = { enabled: false, containers: [], emulator_labels: {} };
     configLoaded.value = false;
+    pickedEmulators.value.clear();
   }
 
   /**
@@ -498,6 +584,8 @@ export const useStreamingStore = defineStore("streaming", () => {
     containersForPlatform,
     containerForPlatform,
     containerLabelForPlatform,
+    pickedEmulators,
+    containerForRom,
     emulatorLabel,
     platformCapabilities,
     containerCapabilities,

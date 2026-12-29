@@ -29,6 +29,8 @@ const streamContainer = ref<Partial<StreamingContainerSchema> | null>({
   supports_save_picker: true,
   supports_memory_cards: false,
 });
+// The platform's further emulators.
+const moreContainers = ref<Partial<StreamingContainerSchema>[]>([]);
 
 vi.mock("vue-i18n");
 vi.mock("@/app/composables/useCanPlay", () => ({
@@ -42,7 +44,10 @@ vi.mock("@/app/islands/streaming/store", async (importOriginal) => ({
     await importOriginal<typeof import("@/app/islands/streaming/store")>()
   ).supportsLanes,
   useStreamingStore: () => ({
-    containerForPlatform: () => streamContainer.value,
+    containersForPlatform: () =>
+      streamContainer.value
+        ? [streamContainer.value, ...moreContainers.value]
+        : [],
   }),
 }));
 vi.mock("@/app/islands/snapshots/api", async (importOriginal) => {
@@ -537,6 +542,16 @@ describe("ChannelsPanel", () => {
     expect(
       memCardWrapper.findComponent(SnapshotViewer).props("canStream"),
     ).toBe(false);
+
+    moreContainers.value = [
+      { supports_save_picker: true, supports_memory_cards: false },
+    ];
+    const secondEmulatorWrapper = mountPanel([valid]);
+    await openCurrent(secondEmulatorWrapper, valid);
+    expect(
+      secondEmulatorWrapper.findComponent(SnapshotViewer).props("canStream"),
+    ).toBe(true);
+    moreContainers.value = [];
 
     streamContainer.value = {
       supports_save_picker: false,
