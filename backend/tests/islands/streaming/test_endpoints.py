@@ -17643,6 +17643,61 @@ def test_a_save_state_is_not_filed_once_a_swap_changed_the_game(client, access_t
     assert r.status_code == 409
 
 
+@pytest.mark.parametrize("ends", ["swap", "new claim", "exit"])
+def test_a_retried_state_pull_files_only_its_own_games_state(
+    client, access_token, ends
+):
+    """The broker has no state yet, and has one once the room moved on. After an
+    exit it is still the saved game's."""
+    station = _swap_station()
+    next_game = _rom_on("ngc")
+
+    def _changed_game(*_args: Any) -> states.PulledState:
+        if ends == "exit":
+            _drain(station)
+        else:
+            changes: dict[str, Any] = (
+                {"rom_id": next_game.id}
+                if ends == "swap"
+                else {"claimed_at": "2099-01-01T00:00:00+00:00"}
+            )
+            asyncio.run(
+                session_store.mutate_session(
+                    _key_of(station), cast(StreamingSession, changes)
+                )
+            )
+        return states.PulledState("Game.03.p2s", b"state-bytes")
+
+    fetches = iter([lambda *_args: None, _changed_game])
+    with (
+        _streaming(station),
+        patch("islands.streaming.containers.commands.save_state", return_value=True),
+        patch("islands.streaming.background.spawn_sync_task") as spawn,
+        patch("islands.streaming.containers.broker.PULL_RETRY_DELAY", 0),
+        patch(
+            "islands.streaming.sync.states.fetch_state_file",
+            side_effect=lambda *args: next(fetches)(*args),
+        ),
+        patch(
+            "islands.streaming.sync.states.fetch_state_screenshot", return_value=None
+        ),
+        patch(
+            "islands.streaming.sync.states.store_state_asset", new=AsyncMock()
+        ) as store,
+    ):
+        _claim_webstation_ok(client, access_token, _rom_on("ps2").id)
+        spawn.reset_mock()
+        r = client.post(
+            "/api/streaming/sessions/ps2/save-state",
+            json={"slot": 3},
+            headers=bearer(access_token),
+        )
+        assert r.status_code == 200
+        filed = asyncio.run(spawn.call_args.args[0])
+    assert filed is (ends == "exit")
+    assert store.await_count == (1 if ends == "exit" else 0)
+
+
 def test_a_disc_is_not_recorded_once_a_swap_changed_the_game(client, access_token):
     rom = _rom_on("dc")
     disc = _add_rom_file(rom, "Game (Disc 2).chd")

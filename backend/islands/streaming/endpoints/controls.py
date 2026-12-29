@@ -45,6 +45,7 @@ from islands.streaming.session_store import (
     StreamingSession,
     StreamingSessionContended,
     claim_drain_marker,
+    game_changed,
     get_live_session,
     get_termination,
     mutate_session,
@@ -591,20 +592,6 @@ async def set_mute(
     return MuteResponse(status="ok", mute=confirmed, platform=platform)
 
 
-async def _assert_same_game(session_key: str, session: StreamingSession) -> None:
-    """Raise 409 when the container moved on to another game or claim while the
-    broker worked, so nothing is filed under a game it is not from.
-
-    Not the room lock: a broker can take minutes, and an exit would fail meanwhile.
-    """
-    current = await get_live_session(session_key)
-    if current is not None and (
-        not same_claim(current, session)
-        or current.get("rom_id") != session.get("rom_id")
-    ):
-        raise HTTPException(status_code=409, detail=game_swap.CHANGING_GAMES)
-
-
 @protected_route(
     router.post,
     "/sessions/{platform}/save-state",
@@ -637,7 +624,9 @@ async def save_state(
     ok = await asyncio.to_thread(commands.save_state, container, req.slot)
     if not ok:
         raise HTTPException(status_code=502, detail="Broker failed to save state")
-    await _assert_same_game(session_key, session)
+    # Not the room lock: a save can be slow, and an exit would fail meanwhile.
+    if await game_changed(session_key, session):
+        raise HTTPException(status_code=409, detail=game_swap.CHANGING_GAMES)
 
     await refresh_session(session_key)
 
@@ -652,6 +641,7 @@ async def save_state(
                 container,
                 req.slot,
                 disc_file_id=session_disc_id(session),
+                live_session=session,
             )
         )
 

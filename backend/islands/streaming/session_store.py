@@ -389,6 +389,16 @@ def same_claim(session: StreamingSession, claim: StreamingSession) -> bool:
     )
 
 
+async def game_changed(session_key: str, session: StreamingSession) -> bool:
+    """Whether a container moved on to another game or claim since `session` was
+    read. One that is free or draining still holds that session's game."""
+    current = await get_live_session(session_key)
+    return current is not None and (
+        not same_claim(current, session)
+        or current.get("rom_id") != session.get("rom_id")
+    )
+
+
 async def replace_session_if(
     session_key: str,
     require: Callable[[StreamingSession], bool],

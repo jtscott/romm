@@ -49,7 +49,11 @@ from handler.sync.retroarch.sync_handler import (
 from islands.snapshots.db import db_snapshot_handler
 from islands.streaming.config import ResolvedContainer
 from islands.streaming.containers import broker, commands, webstation
-from islands.streaming.session_store import set_session_disc
+from islands.streaming.session_store import (
+    StreamingSession,
+    game_changed,
+    set_session_disc,
+)
 from islands.streaming.sync import exit_pairing
 from logger.logger import log
 from models.assets import EMULATOR_MAX_LENGTH, State
@@ -681,6 +685,7 @@ async def pull_state_to_library(
     slot: int,
     disc_file_id: int | None = None,
     exit_session: str | None = None,
+    live_session: StreamingSession | None = None,
 ) -> bool:
     """Background task: pull a freshly saved state from the broker and store it.
 
@@ -690,6 +695,8 @@ async def pull_state_to_library(
     Args:
         exit_session: the broker session an exit wrote this state for, to pair
             it with the saves archive the same exit files.
+        live_session: the session as the player saved it, when they play on, so a
+            game swap or a new claim can still take the container.
     """
     user = db_user_handler.get_user(user_id)
     rom = db_rom_handler.get_rom(rom_id)
@@ -703,6 +710,10 @@ async def pull_state_to_library(
         result = await asyncio.to_thread(fetch_state_file, container, slot)
         if result is None:
             continue
+        # After the fetch, so an unchanged session proves whose state it got.
+        if live_session is not None and await game_changed(container.key, live_session):
+            log.warning("dropping a state of rom_id=%d, its game changed", rom_id)
+            return False
         filename, content, core, library_name = result
         try:
             filename = sanitize_filename(filename)
