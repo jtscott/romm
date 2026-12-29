@@ -533,7 +533,7 @@ class SwapPick(NamedTuple):
     """The game a swap launches, as the route validated it."""
 
     rom: Rom
-    # The slot the outgoing game saves to.
+    # The slot the outgoing game saves to, checked under the lock.
     slot: int
     resume_state: State | None
     plan: launch.ResumePlan
@@ -580,6 +580,8 @@ async def run_swap(
             raise HTTPException(status_code=404, detail=_SESSION_ENDED)
         session = current
         container = access.named_container(platform, session_key, session)
+        if pick.slot:
+            access.assert_valid_slot(container, pick.slot)
         if rom.id == session.get("rom_id"):
             raise HTTPException(status_code=400, detail="That game is already running")
         await _assert_guests_can_see(container, user.id, rom)

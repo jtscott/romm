@@ -76,7 +76,7 @@ from islands.streaming.config import (
     resolve_entry,
 )
 from islands.streaming.containers import broker, commands, webstation
-from islands.streaming.endpoints import catalog, controls, shared
+from islands.streaming.endpoints import catalog, controls
 from islands.streaming.protocol import protocol_for
 from islands.streaming.responses import ImportRefusalSchema
 from islands.streaming.session_store import (
@@ -449,9 +449,9 @@ def test_get_config_ships_capabilities_for_a_ppsspp_container(client, access_tok
     with _streaming(container):
         r = client.get("/api/streaming/config", headers=bearer(access_token))
     psp = _resolved(container)
-    shared.assert_valid_slot(psp, 10)
+    access.assert_valid_slot(psp, 10)
     with pytest.raises(HTTPException):
-        shared.assert_valid_slot(psp, 3)
+        access.assert_valid_slot(psp, 3)
     assert r.status_code == 200
     caps = r.json()["containers"][0]["capabilities"]
     assert caps["max_slots"] == 0
@@ -1004,9 +1004,9 @@ def test_the_retroarch_autosave_slot_passes_slot_validation():
         "platforms": {"psp": "retroarch"},
     }
     psp = _resolved(container)
-    shared.assert_valid_slot(psp, 10)
+    access.assert_valid_slot(psp, 10)
     with pytest.raises(HTTPException):
-        shared.assert_valid_slot(psp, 3)
+        access.assert_valid_slot(psp, 3)
 
 
 def test_get_config_reports_memory_card_support(client, access_token, rom: Rom):
@@ -17554,6 +17554,32 @@ def test_swap_game_files_the_outgoing_game_an_earlier_swap_left(
     assert fake.pull_state.await_args is not None
     assert fake.pull_state.await_args.args[1] == ngc.id
     assert fake.pull_state.await_args.args[2].emulator == "dolphin"
+
+
+def test_swap_game_checks_the_slot_against_the_game_an_earlier_swap_left(
+    client, access_token, admin_user
+):
+    """PCSX2 has a slot 9 and Dolphin does not."""
+    ps2_a, ngc = _rom_on("ps2"), _rom_on("ngc")
+    ps2_b = make_rom(ps2_a.platform, "ps2-rom-b")
+    collection = _collection_of(admin_user, ps2_a, ps2_b, ngc)
+    with _streaming(_swap_station()):
+        _claim_webstation_ok(client, access_token, ps2_a.id)
+        _candidates(client, access_token, "ps2", collection.id)
+        with (
+            _swap_ends_before_the_lock(
+                rom_id=ngc.id, platform="ngc", emulator="dolphin"
+            ),
+            _swap_broker() as fake,
+        ):
+            r = client.post(
+                "/api/streaming/sessions/ps2/swap-game",
+                json={"rom_id": ps2_b.id, "slot": 9},
+                headers=bearer(access_token),
+            )
+    fake.swap_out.assert_not_called()
+    assert r.status_code == 422
+    assert r.json()["detail"] == "Slot 9 is not available for platform 'ngc'"
 
 
 def _swap_ends_during_the_command(

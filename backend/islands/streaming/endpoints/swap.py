@@ -26,7 +26,6 @@ from islands.streaming.endpoints.shared import (
     CLAIM_ERRORS,
     ClaimedAtQuery,
     ContainerQuery,
-    assert_valid_slot,
     streamable_rom,
 )
 from islands.streaming.responses import (
@@ -239,8 +238,6 @@ async def swap_game(
     container, session_key, session = await _host_claim(
         platform, request, container_key, claimed_at
     )
-    if req.slot:
-        assert_valid_slot(container, req.slot)
     rom, _ = streamable_rom(request, req.rom_id)
     target = game_swap.entry_on_station(rom.platform_slug, container)
     if target is None:

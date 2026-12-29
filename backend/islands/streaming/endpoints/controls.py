@@ -26,7 +26,6 @@ from islands.streaming.endpoints.shared import (
     CLAIM_ERRORS,
     ClaimedAtQuery,
     ContainerQuery,
-    assert_valid_slot,
     swappable_disc_file_ids,
 )
 from islands.streaming.protocol import room_url_on
@@ -207,7 +206,7 @@ async def save_and_exit_session(
             if target is not None:
                 container, session_key, session = target
                 if req.slot:
-                    assert_valid_slot(container, req.slot)
+                    access.assert_valid_slot(container, req.slot)
                 return await _save_and_exit(
                     request, platform, req, container, session_key, session
                 )
@@ -633,7 +632,7 @@ async def save_state(
     container, session_key, session = await access.require_claim(
         platform, request, container_key, claimed_at
     )
-    assert_valid_slot(container, req.slot)
+    access.assert_valid_slot(container, req.slot)
 
     ok = await asyncio.to_thread(commands.save_state, container, req.slot)
     if not ok:
@@ -682,7 +681,7 @@ async def load_state(
     container, session_key, _ = await access.require_claim(
         platform, request, container_key, claimed_at
     )
-    assert_valid_slot(container, req.slot)
+    access.assert_valid_slot(container, req.slot)
 
     ok = await asyncio.to_thread(commands.load_state, container, req.slot)
     if not ok:

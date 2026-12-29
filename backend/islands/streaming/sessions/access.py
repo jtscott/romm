@@ -88,6 +88,20 @@ def assert_can_start_streaming(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Insufficient permissions")
 
 
+def assert_valid_slot(container: ResolvedContainer, slot: int) -> None:
+    """Reject a slot the session's emulator does not expose before hitting the
+    broker."""
+    caps = container.capabilities
+    valid = 1 <= slot <= caps["max_slots"]
+    if caps["has_autosave"] and slot == caps["autosave_slot"]:
+        valid = True
+    if not valid:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Slot {slot} is not available for platform '{container.platform}'",
+        )
+
+
 def rom_is_visible(request: Request, rom: Rom | None) -> bool:
     """Can the caller see this ROM?
 
