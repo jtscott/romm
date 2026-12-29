@@ -6,9 +6,9 @@ import re
 import threading
 import time
 import zipfile
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, NamedTuple, cast
@@ -17500,6 +17500,48 @@ def _swap_running(station: dict[str, Any]) -> Iterator[None]:
         yield
     finally:
         asyncio.run(async_cache.delete(key))
+
+
+@contextmanager
+def _swap_ends_before_the_lock(**game: Any) -> Iterator[None]:
+    """Let another swap store `game` after a request has read the session but
+    before that request holds the room's lock."""
+    real_lock = game_swap.swap_lock
+
+    @asynccontextmanager
+    async def _lock(session_key: str) -> AsyncIterator[bool]:
+        await session_store.mutate_session(
+            session_key, cast(StreamingSession, {**game, "swapping": False})
+        )
+        async with real_lock(session_key) as entered:
+            yield entered
+
+    with patch.object(game_swap, "swap_lock", _lock):
+        yield
+
+
+def test_swap_game_files_the_outgoing_game_an_earlier_swap_left(
+    client, access_token, admin_user
+):
+    """Two swaps in a row: the second was resolved while the first still ran."""
+    ps2_a, ngc = _rom_on("ps2"), _rom_on("ngc")
+    ps2_b = make_rom(ps2_a.platform, "ps2-rom-b")
+    collection = _collection_of(admin_user, ps2_a, ps2_b, ngc)
+    with _streaming(_swap_station()):
+        _claim_webstation_ok(client, access_token, ps2_a.id)
+        _candidates(client, access_token, "ps2", collection.id)
+        with (
+            _swap_ends_before_the_lock(
+                rom_id=ngc.id, platform="ngc", emulator="dolphin"
+            ),
+            _swap_broker() as fake,
+        ):
+            r = _swap(client, access_token, "ps2", ps2_b.id)
+    assert r.status_code == 200, r.text
+    assert fake.swap_out.call_args.args[0].emulator == "dolphin"
+    assert fake.pull_state.await_args is not None
+    assert fake.pull_state.await_args.args[1] == ngc.id
+    assert fake.pull_state.await_args.args[2].emulator == "dolphin"
 
 
 def test_join_refuses_while_a_swap_runs(client, access_token, viewer_access_token):

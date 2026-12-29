@@ -26,7 +26,7 @@ from islands.streaming.session_store import (
     same_claim,
     session_game_id,
 )
-from islands.streaming.sessions import launch, lifecycle
+from islands.streaming.sessions import access, launch, lifecycle
 from islands.streaming.sync import memory_cards, saves, states
 from islands.streaming.sync.lanes import lane_record, supports_lanes
 from logger.logger import log
@@ -574,11 +574,12 @@ async def run_swap(
                 status_code=409, detail="A game swap is already running"
             )
         # Read again under the lock: a swap that finished while this request
-        # waited has changed the game and the stored session.
+        # waited has changed the game, the stored session and its entry.
         current = await get_live_session(session_key)
         if current is None or not same_claim(current, session):
             raise HTTPException(status_code=404, detail=_SESSION_ENDED)
         session = current
+        container = access.named_container(platform, session_key, session)
         if rom.id == session.get("rom_id"):
             raise HTTPException(status_code=400, detail="That game is already running")
         await _assert_guests_can_see(container, user.id, rom)
