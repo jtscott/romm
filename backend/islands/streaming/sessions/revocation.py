@@ -87,11 +87,8 @@ async def _enforce_on_rooms(
     checks = []
     try:
         async for session_key, session in iter_live_sessions():
-            if not concerned(session):
-                continue
-            container = container_for_session(grouped, session_key, session)
-            if container is not None:
-                checks.append(_enforce_on_room(container, session_key, user_ids))
+            if concerned(session):
+                checks.append(_enforce_on_room(grouped, session_key, user_ids))
     except Exception:
         log.exception("failed to look for streaming sessions to end")
     for outcome in await asyncio.gather(*checks, return_exceptions=True):
@@ -100,7 +97,7 @@ async def _enforce_on_rooms(
 
 
 async def _enforce_on_room(
-    container: ResolvedContainer,
+    grouped: dict[str, list[ResolvedContainer]],
     session_key: str,
     user_ids: Collection[int] | None,
 ) -> None:
@@ -110,6 +107,10 @@ async def _enforce_on_room(
             if entered:
                 session = await get_live_session(session_key)
                 if session is None:
+                    return
+                # After the wait, since a swap can change the platform.
+                container = container_for_session(grouped, session_key, session)
+                if container is None:
                     return
                 host_id = session.get("user_id")
                 ending = (

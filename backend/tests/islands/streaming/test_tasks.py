@@ -52,6 +52,12 @@ PSX = {
     "host": "http://192.168.1.11:3000",
     "broker_host": "http://192.168.1.11:8000",
 }
+# One container, so its two records share N64's key.
+N64_AND_PSX = {
+    "host": N64["host"],
+    "broker_host": N64["broker_host"],
+    "platforms": {"n64": "mupen64plus", "psx": "duckstation"},
+}
 
 
 @pytest.fixture(autouse=True)
@@ -103,6 +109,20 @@ async def _hold(
         session_store.session_redis_key(_resolved(entry).key), json.dumps(session)
     )
     return session
+
+
+async def _hold_during_a_swap_to_psx(*, rom_id: int, **fields: Any) -> None:
+    """Check access to a game while a swap to psx runs in its n64 room."""
+    session = await _hold(N64, idle_seconds=0, rom_id=rom_id, **fields)
+    key = _resolved(N64).key
+    async with game_swap.swap_lock(key):
+        check = asyncio.create_task(revocation.enforce_on_games([rom_id]))
+        await asyncio.sleep(0.05)
+        await async_cache.set(
+            session_store.session_redis_key(key),
+            json.dumps({**session, "platform": "psx", "emulator": "duckstation"}),
+        )
+    await check
 
 
 def _stub_teardown(teardown: Any = None) -> Any:
@@ -183,12 +203,7 @@ async def test_fresh_sessions_and_drain_markers_are_left_alone():
 async def test_a_shared_container_tears_down_under_the_sessions_own_platform():
     """Records sharing a key differ in emulator and card sync, so the session's
     saves have to go out under the platform it was claimed for."""
-    shared = {
-        "host": N64["host"],
-        "broker_host": N64["broker_host"],
-        "platforms": {"n64": "mupen64plus", "psx": "duckstation"},
-    }
-    with _streaming(shared):
+    with _streaming(N64_AND_PSX):
         await _hold(N64, idle_seconds=STALE, platform="psx")
         with _stub_teardown() as teardown:
             await ReapStreamingSessionsTask().run()
@@ -540,6 +555,17 @@ class TestAccessChange:
 
             assert await _stored(N64) is None
 
+    async def test_a_swap_to_another_platform_ends_as_its_own_emulator(
+        self, mocker, stop, rom: Rom, viewer_user: User
+    ):
+        mocker.patch.object(revocation, "_ROOM_POLL_SECONDS", 0.01)
+        hide(PermEntity.ROMS, rom.id, user_id=viewer_user.id)
+        with _streaming(N64_AND_PSX):
+            await _hold_during_a_swap_to_psx(rom_id=rom.id, user_id=viewer_user.id)
+
+            assert await _stored(N64) is None
+        assert stop.await_args.args[0].emulator == "duckstation"
+
 
 class TestGuestAccessChange:
     """A guest leaves a room they may no longer watch, and everyone else stays."""
@@ -571,6 +597,18 @@ class TestGuestAccessChange:
             )
             await revocation.enforce_access([guest.id])
             assert await _stored(N64) is not None
+
+    async def test_a_guest_is_unseated_from_the_game_a_swap_ended_on(
+        self, mocker, broker, rom: Rom, admin_user: User, viewer_user: User
+    ):
+        mocker.patch.object(revocation, "_ROOM_POLL_SECONDS", 0.01)
+        hide(PermEntity.ROMS, rom.id, user_id=viewer_user.id)
+        with _streaming(N64_AND_PSX):
+            await _hold_during_a_swap_to_psx(
+                rom_id=rom.id, user_id=admin_user.id, multiplayer=True
+            )
+        self._assert_unseated(broker, viewer_user)
+        assert broker.unseat.call_args.args[0].emulator == "duckstation"
 
     def _assert_unseated(self, broker: MagicMock, user: User) -> None:
         assert [call.args[1:] for call in broker.unseat.call_args_list] == [
