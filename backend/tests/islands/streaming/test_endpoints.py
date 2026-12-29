@@ -2852,10 +2852,9 @@ _CLAIMED_ON_PPSSPP = (_psp_on("ppsspp"), _psp_on("retroarch", core="ppsspp"))
 _RETROARCH_FIRST = _CLAIMED_ON_PPSSPP[::-1]
 
 
-def _claim_on_ppsspp(client: TestClient, token: str, rom: Rom) -> StreamingSession:
+def _claim_on_ppsspp(client: TestClient, token: str, rom: Rom) -> None:
     with _streaming(*_CLAIMED_ON_PPSSPP):
         assert _claim_webstation_ok(client, token, rom.id).status_code == 202
-    return cast(StreamingSession, json.loads(_session_raw(_psp_on("ppsspp"))))
 
 
 def test_the_session_emulator_picks_the_config_entry_for_its_container():
