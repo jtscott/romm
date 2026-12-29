@@ -96,7 +96,7 @@ class LoadStateRequest(BaseModel):
     slot: Annotated[int, Field(ge=1, le=MAX_SLOT)] = 1
 
 
-_TEARDOWN_ERRORS: dict[int | str, dict[str, Any]] = {
+_CHANGING_GAMES_ERRORS: dict[int | str, dict[str, Any]] = {
     **CLAIM_ERRORS,
     status.HTTP_409_CONFLICT: {
         "description": "Several sessions are active on the platform, none of them belonging to the admin caller, and the request names no container; or the session is changing games."
@@ -177,7 +177,7 @@ async def _session_status(
     router.post,
     "/sessions/{platform}/save-and-exit",
     [Scope.ROMS_USER_WRITE],
-    responses=_TEARDOWN_ERRORS,
+    responses=_CHANGING_GAMES_ERRORS,
 )
 async def save_and_exit_session(
     request: Request,
@@ -592,12 +592,26 @@ async def set_mute(
     return MuteResponse(status="ok", mute=confirmed, platform=platform)
 
 
+async def _assert_same_game(session_key: str, session: StreamingSession) -> None:
+    """Raise 409 when the container moved on to another game or claim while the
+    broker worked, so nothing is filed under a game it is not from.
+
+    Not the room lock: a broker can take minutes, and an exit would fail meanwhile.
+    """
+    current = await get_live_session(session_key)
+    if current is not None and (
+        not same_claim(current, session)
+        or current.get("rom_id") != session.get("rom_id")
+    ):
+        raise HTTPException(status_code=409, detail=game_swap.CHANGING_GAMES)
+
+
 @protected_route(
     router.post,
     "/sessions/{platform}/save-state",
     [Scope.ROMS_USER_WRITE],
     responses={
-        **CLAIM_ERRORS,
+        **_CHANGING_GAMES_ERRORS,
         status.HTTP_404_NOT_FOUND: _CONTROL_NOT_FOUND,
         status.HTTP_502_BAD_GATEWAY: {
             "description": "The broker failed to save the state."
@@ -624,6 +638,7 @@ async def save_state(
     ok = await asyncio.to_thread(commands.save_state, container, req.slot)
     if not ok:
         raise HTTPException(status_code=502, detail="Broker failed to save state")
+    await _assert_same_game(session_key, session)
 
     await refresh_session(session_key)
 
@@ -690,7 +705,7 @@ async def load_state(
             "description": "No session on this platform matches the request, no container with the given key serves the platform, or the file is not part of the session's rom."
         },
         status.HTTP_409_CONFLICT: {
-            "description": "The session is not running a rom, or several sessions are active on the platform, none of them belonging to the admin caller, and the request names no container."
+            "description": "The session is not running a rom, or several sessions are active on the platform, none of them belonging to the admin caller, and the request names no container; or the session is changing games."
         },
         status.HTTP_502_BAD_GATEWAY: {
             "description": "The broker failed to swap the disc."
@@ -737,6 +752,7 @@ async def swap_disc(
     ok = await asyncio.to_thread(commands.swap_disc, container, disc_path)
     if not ok:
         raise HTTPException(status_code=502, detail="Broker failed to swap disc")
+    await _assert_same_game(session_key, session)
 
     # Resets the TTL as part of the same write.
     await set_session_disc(session_key, req.file_id, session.get("broker_session_id"))
@@ -747,7 +763,7 @@ async def swap_disc(
     router.delete,
     "/sessions/{platform}",
     [Scope.ROMS_USER_WRITE],
-    responses=_TEARDOWN_ERRORS,
+    responses=_CHANGING_GAMES_ERRORS,
 )
 async def release_session(
     request: Request,

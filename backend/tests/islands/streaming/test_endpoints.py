@@ -17556,6 +17556,57 @@ def test_swap_game_files_the_outgoing_game_an_earlier_swap_left(
     assert fake.pull_state.await_args.args[2].emulator == "dolphin"
 
 
+def _swap_ends_during_the_command(
+    command: str, station: dict[str, Any], rom_id: int
+) -> Any:
+    """Let a game swap finish while the broker still answers `command`."""
+
+    def _answer(*_args: Any) -> bool:
+        asyncio.run(session_store.mutate_session(_key_of(station), {"rom_id": rom_id}))
+        return True
+
+    return patch(
+        f"islands.streaming.containers.commands.{command}", side_effect=_answer
+    )
+
+
+def test_a_save_state_is_not_filed_once_a_swap_changed_the_game(client, access_token):
+    station = _swap_station()
+    with _streaming(station):
+        _claim_webstation_ok(client, access_token, _rom_on("ps2").id)
+        with (
+            _swap_ends_during_the_command("save_state", station, _rom_on("ngc").id),
+            patch(
+                "islands.streaming.sync.states.pull_state_to_library", new=AsyncMock()
+            ) as pull,
+        ):
+            r = client.post(
+                "/api/streaming/sessions/ps2/save-state",
+                json={"slot": 3},
+                headers=bearer(access_token),
+            )
+    pull.assert_not_called()
+    assert r.status_code == 409
+
+
+def test_a_disc_is_not_recorded_once_a_swap_changed_the_game(client, access_token):
+    rom = _rom_on("dc")
+    disc = _add_rom_file(rom, "Game (Disc 2).chd")
+    next_game = make_rom(rom.platform, "dc-rom-b")
+    station = _tray_container(rom)
+    with _streaming(station):
+        _claim_webstation_ok(client, access_token, rom.id)
+        with _swap_ends_during_the_command("swap_disc", station, next_game.id):
+            r = client.post(
+                "/api/streaming/sessions/dc/swap-disc",
+                json={"file_id": disc.id},
+                headers=bearer(access_token),
+            )
+        after = json.loads(_session_raw(station))
+    assert "disc_file_id" not in after
+    assert r.status_code == 409
+
+
 def test_a_release_ends_the_game_an_earlier_swap_left(client, access_token):
     ngc = _rom_on("ngc")
     with _streaming(_swap_station()):
