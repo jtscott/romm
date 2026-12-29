@@ -114,6 +114,19 @@ describe("claimSession", () => {
     });
   });
 
+  it("names the chosen emulator, and its core only when it has one", async () => {
+    const u = undefined;
+    const claim = (choice: { emulator: string; core: string | null }) =>
+      streamingApi.claimSession(42, u, u, u, u, u, u, u, u, choice);
+    await claim({ emulator: "retroarch", core: "flycast" });
+    await claim({ emulator: "flycast", core: null });
+
+    expect(post.mock.calls.map((call) => call[1])).toEqual([
+      { rom_id: 42, emulator: "retroarch", core: "flycast" },
+      { rom_id: 42, emulator: "flycast" },
+    ]);
+  });
+
   it("sends only channel_id when booting a lane's current snapshot", async () => {
     const channelId = "0192f1c4-0000-7000-8000-000000000001";
     await streamingApi.claimSession(

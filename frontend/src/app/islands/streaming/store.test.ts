@@ -51,6 +51,46 @@ describe("platformCapabilities disc flags", () => {
   });
 });
 
+describe("several emulators for one platform", () => {
+  it("lists them all, the first as the platform's default", () => {
+    const store = useStreamingStore();
+    const container = (platform: string, emulator: string) => ({
+      platform,
+      host: "http://x",
+      label: emulator,
+      emulator,
+      supports_memory_cards: false,
+      supports_save_picker: true,
+      resumes_from_archive: false,
+      supports_live_states: false,
+      import_kinds: [],
+      capabilities: {
+        max_slots: 0,
+        has_autosave: false,
+        autosave_slot: 0,
+        has_memory_card: false,
+        supports_disc_swap: false,
+        has_manual_disc_swap: false,
+      },
+    });
+    store.config = {
+      enabled: true,
+      emulator_labels: {},
+      containers: [
+        container("xbox", "xemu"),
+        container("dc", "flycast"),
+        container("xbox", "xbased"),
+      ],
+    };
+    const names = store.containersForPlatform("XBOX").map((c) => c.emulator);
+    expect(names).toEqual(["xemu", "xbased"]);
+    expect(store.containerForPlatform("xbox")?.emulator).toBe("xemu");
+
+    store.config = { ...store.config, enabled: false };
+    expect(store.containersForPlatform("xbox")).toEqual([]);
+  });
+});
+
 describe("emulator labels", () => {
   it("names an emulator by the label the backend ships", () => {
     const store = useStreamingStore();

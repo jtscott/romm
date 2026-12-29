@@ -63,6 +63,7 @@
   "join-ended": "Cette session est terminée.",
   "jsdos-quit-without-saving": "Quitter sans enregistrer la progression récente ?",
   "keep-playing": "Continuer à jouer",
+  "last-save": "Dernière sauvegarde : {when}",
   "last-save-synced": "Dernière sauvegarde de {game} synchronisée.",
   "last-state-synced": "Dernier état de {game} synchronisé.",
   "latest-version": "Dernière",

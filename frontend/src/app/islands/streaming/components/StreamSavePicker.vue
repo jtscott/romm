@@ -36,10 +36,13 @@ const props = withDefaults(
     legacySaves: readonly SaveSchema[];
     selected: StreamSavePick | null;
     emulator: string | null;
+    /** Another emulator whose archives this one restores as its own. */
+    adoptsSavesOf?: string | null | undefined;
     importsSaves: boolean;
     missingSaveIds?: ReadonlySet<number>;
   }>(),
   {
+    adoptsSavesOf: null,
     missingSaveIds: () => new Set<number>(),
   },
 );
@@ -81,6 +84,7 @@ const seenVersions = new Map<string, string>();
 function disabledReason(snapshot: SnapshotSchema | null): string | null {
   const blocker = snapshotBootBlocker(snapshot, {
     emulator: props.emulator,
+    adoptsSavesOf: props.adoptsSavesOf,
     importsSaves: props.importsSaves,
     missingSaveIds: props.missingSaveIds,
   });

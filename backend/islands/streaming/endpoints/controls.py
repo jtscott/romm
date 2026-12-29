@@ -19,7 +19,7 @@ from islands.streaming.capabilities import (
 )
 from islands.streaming.config import (
     ResolvedContainer,
-    containers_for_platform,
+    containers_serving,
 )
 from islands.streaming.containers import commands, webstation
 from islands.streaming.endpoints.shared import (
@@ -117,10 +117,10 @@ async def _session_status(
     include_desktop: bool = False,
     claimed_at: str | None = None,
 ) -> dict[str, Any]:
-    """Whether the caller holds this platform's session among `candidates` (its
-    first pool by default) and, if not, why it ended, read-only so safe to poll."""
+    """Whether the caller holds this platform's session among `candidates` (all
+    its containers by default) and, if not, why it ended, read-only so safe to poll."""
     if candidates is None:
-        candidates = containers_for_platform(platform)
+        candidates = containers_serving(platform)
     if not candidates:
         raise HTTPException(
             status_code=404,
@@ -349,7 +349,7 @@ async def heartbeat_session(
     candidates = (
         [access.named_container(platform, container_key)]
         if container_key is not None
-        else containers_for_platform(platform)
+        else containers_serving(platform)
     )
     found = await access.find_session_for_user(
         candidates,
@@ -461,7 +461,7 @@ async def join_session(
         )
     else:
         found = None
-        for candidate in containers_for_platform(platform):
+        for candidate in containers_serving(platform):
             session = await get_live_session(candidate.key)
             if session is None:
                 continue

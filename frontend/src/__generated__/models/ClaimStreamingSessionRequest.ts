@@ -11,6 +11,8 @@ export type ClaimStreamingSessionRequest = {
     memory_card_id?: (number | null);
     card_import?: ('adopt' | 'discard' | null);
     disc_file_id?: (number | null);
+    emulator?: (string | null);
+    core?: (string | null);
     multiplayer?: boolean;
 };
 

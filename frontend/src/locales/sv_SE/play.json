@@ -63,6 +63,7 @@
   "join-ended": "Sessionen har avslutats.",
   "jsdos-quit-without-saving": "Avsluta utan att spara senaste framstegen?",
   "keep-playing": "Fortsätt spela",
+  "last-save": "Senaste sparning: {when}",
   "last-save-synced": "Senaste sparfilen för {game} har synkroniserats.",
   "last-state-synced": "Senaste sparläget för {game} har synkroniserats.",
   "latest-version": "Senaste",

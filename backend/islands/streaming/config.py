@@ -74,6 +74,7 @@ _EMULATOR_DISPLAY_NAMES: dict[str, str] = {
     "retroarch": "RetroArch",
     "rpcs3": "RPCS3",
     "shadps4": "shadPS4",
+    "xbased": "xbased",
     "xemu": "xemu",
     "xenia": "Xenia",
 }
@@ -232,6 +233,10 @@ class ResolvedContainer:
             and self.core == other.core
             and self.experimental_cores == other.experimental_cores
         )
+
+    def runs(self, emulator: str | None, core: str | None) -> bool:
+        """Whether this container plays its platform on this emulator and core."""
+        return self.emulator == emulator and self.core == core
 
     def memory_card_route(self) -> str:
         return self.protocol.memory_card_route(self.emulator, self.platform)
@@ -667,6 +672,20 @@ def _pools_by_platform(
     return {platform: _pools(members) for platform, members in by_platform.items()}
 
 
+def _choices(pools: list[list[ResolvedContainer]]) -> list[list[ResolvedContainer]]:
+    """The pools a player picks from: the first, which is the default, and one
+    more for each other emulator and core."""
+    choices = pools[:1]
+    for pool in pools[1:]:
+        # Card adoption is recorded per container, not per emulator, so a second
+        # emulator could wipe a card nobody was asked about.
+        if pool[0].memory_card_sync:
+            continue
+        if not any(pool[0].runs(c[0].emulator, c[0].core) for c in choices):
+            choices.append(pool)
+    return choices
+
+
 # Each RQ job runs in a fresh process, so "once" has to outlive the process.
 _POOL_WARNING_KEY_PREFIX = "romm:streaming:pool-warning:"
 _POOL_WARNING_TTL_SECONDS = 24 * 60 * 60
@@ -697,14 +716,15 @@ def _warn_about_later_pools(
     if not _first_to_warn(fingerprint):
         return
     for pools in pools_by_platform.values():
-        later = [c.key for pool in pools[1:] for c in pool]
-        if later:
+        choices = _choices(pools)
+        unused = [c.key for pool in pools if pool not in choices for c in pool]
+        if unused:
             log.warning(
-                "containers for platform '%s' disagree on emulator, core, memory "
-                "card sync, save picker or protocol, so game claims only use the "
-                "first pool; never claimed for a game: %s",
+                "containers for platform '%s' sync memory cards for a second "
+                "emulator, or repeat an emulator and core with another protocol, "
+                "card sync or save picker; never claimed for a game: %s",
                 pools[0][0].platform,
-                ", ".join(later),
+                ", ".join(unused),
             )
 
 
@@ -772,10 +792,35 @@ def containers_for_platform(platform: str) -> list[ResolvedContainer]:
     return pools[0] if pools else []
 
 
-def first_claim_targets() -> list[ResolvedContainer]:
-    """The first container a game claim tries, one per platform, in config
-    order."""
-    return [pools[0][0] for pools in _pools_by_platform(resolve_containers()).values()]
+def containers_serving(platform: str) -> list[ResolvedContainer]:
+    """Every container serving a platform, once each, for finding a running
+    session. The entry it runs under is the session's to say."""
+    by_key: dict[str, ResolvedContainer] = {}
+    for pool in pools_for_platform(platform):
+        for container in pool:
+            by_key.setdefault(container.key, container)
+    return list(by_key.values())
+
+
+def containers_for_choice(
+    platform: str, emulator: str | None, core: str | None
+) -> list[ResolvedContainer]:
+    """The pool a claim walks for the player's emulator, the platform's first
+    when they named none. Empty when the platform does not offer it."""
+    choices = _choices(pools_for_platform(platform))
+    if emulator is None and core is None:
+        return choices[0] if choices else []
+    return next((pool for pool in choices if pool[0].runs(emulator, core)), [])
+
+
+def claim_choices() -> list[ResolvedContainer]:
+    """The first container a game claim tries for each emulator a platform
+    offers, the platform's default first."""
+    return [
+        pool[0]
+        for pools in _pools_by_platform(resolve_containers()).values()
+        for pool in _choices(pools)
+    ]
 
 
 def containers_by_key() -> dict[str, list[ResolvedContainer]]:

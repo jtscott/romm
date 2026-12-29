@@ -63,6 +63,7 @@
   "join-ended": "Bu oturum sona erdi.",
   "jsdos-quit-without-saving": "Son ilerlemeyi kaydetmeden çıkılsın mı?",
   "keep-playing": "Oynamaya devam et",
+  "last-save": "Son kayıt: {when}",
   "last-save-synced": "{game} için son kayıt eşitlendi.",
   "last-state-synced": "{game} için son durum kaydı eşitlendi.",
   "latest-version": "En yeni",

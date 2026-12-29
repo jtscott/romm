@@ -64,9 +64,11 @@ from islands.streaming.config import (
     CONTAINER_NAME_MAX_LENGTH,
     ResolvedContainer,
     _derive_broker_host,
+    claim_choices,
     container_for_session,
     container_names,
     containers_by_key,
+    containers_for_choice,
     containers_for_platform,
     emulator_display_label,
     key_for_name,
@@ -1155,6 +1157,7 @@ def test_streaming_config_says_which_containers_resume_from_the_archive(
         ("psp", "ppsspp"),
         ("wiiu", "cemu"),
         ("3ds", "azahar"),
+        ("xbox", "xbased"),
     ],
 )
 def test_clearing_brokers_offer_the_save_picker_by_default(
@@ -2409,8 +2412,8 @@ def test_admin_release_ends_a_session_on_a_container_in_a_later_pool(
 def test_heartbeat_naming_the_container_refreshes_a_desktop_in_a_later_pool(
     client, access_token
 ):
-    """The platform's lookup only walks the first pool, so only the named key
-    keeps this desktop claim fresh."""
+    """The platform's lookup only finds games, so only the named key keeps this
+    desktop claim fresh."""
     later = _in_a_later_ps2_pool()
     with _streaming(_webstation(), later):
         key = _key_of(later)
@@ -2591,9 +2594,13 @@ def test_a_container_that_disagrees_on_the_emulator_is_a_later_pool(caplog):
         "broker_host": "http://192.168.1.10:8000",
         "emulator": "pcsx2",
     }
-    second = {**first, "host": "http://192.168.1.11:3000"}
-    second["broker_host"] = "http://192.168.1.11:8000"
-    second["emulator"] = "play"
+    second = {
+        **first,
+        "host": "http://192.168.1.11:3000",
+        "broker_host": "http://192.168.1.11:8000",
+        "emulator": "play",
+        "memory_card_sync": True,
+    }
     third = {
         **first,
         "host": "http://192.168.1.12:3000",
@@ -2631,6 +2638,7 @@ def test_a_fresh_process_does_not_repeat_the_later_pool_warning(caplog):
         "host": "http://192.168.1.11:3000",
         "broker_host": "http://192.168.1.11:8000",
         "emulator": "play",
+        "memory_card_sync": True,
     }
     romm_logger = logging.getLogger("romm")
     romm_logger.addHandler(caplog.handler)
@@ -3201,6 +3209,273 @@ def test_a_named_release_takes_the_routes_platform_for_a_row_without_one(
     assert stop.call_args.args[0].emulator == "pcsx2"
 
 
+# ── Choosing the emulator ─────────────────────────────────────────────────────
+
+
+_XBOX = _psp_on("xemu", platform="xbox")
+_XBOX_BY_XBASED = _psp_on("xbased", platform="xbox")
+_ELSEWHERE = {
+    "host": "http://192.168.1.11:3000",
+    "broker_host": "http://192.168.1.11:8000",
+}
+
+
+def _choose(client: TestClient, token: str, rom: Rom, **choice: Any):
+    """Claim a ROM on a chosen emulator, returning the response and the activate."""
+    with patch(
+        "islands.streaming.containers.webstation.activate",
+        return_value={"url": "/room/x"},
+    ) as activate:
+        r = client.post(
+            "/api/streaming/sessions",
+            json={"rom_id": rom.id, **choice},
+            headers=bearer(token),
+        )
+    return r, activate
+
+
+def test_config_lists_each_emulator_a_platform_offers(client, access_token):
+    entries = (
+        _psp_on("ppsspp"),
+        # Another member of the first pool.
+        _psp_on("ppsspp", **_ELSEWHERE),
+        _psp_on("retroarch", core="ppsspp"),
+        _psp_on("retroarch"),
+        # The same emulator again under other settings has no name of its own.
+        _psp_on("retroarch", clears_stale_saves=False),
+    )
+    with _streaming(*entries):
+        r = client.get("/api/streaming/config", headers=bearer(access_token))
+    assert [(c["emulator"], c["core"]) for c in r.json()["containers"]] == [
+        ("ppsspp", None),
+        ("retroarch", "ppsspp"),
+        ("retroarch", None),
+    ]
+
+
+def test_a_second_emulator_that_syncs_memory_cards_is_not_offered(caplog):
+    """Adoption is recorded per container, so its first wipe would not ask."""
+    ps2 = {"platform": "ps2", "memory_card_sync": True}
+    romm_logger = logging.getLogger("romm")
+    romm_logger.addHandler(caplog.handler)
+    try:
+        with _streaming(_psp_on("retroarch", platform="ps2"), _psp_on("pcsx2", **ps2)):
+            assert [c.emulator for c in claim_choices()] == ["retroarch"]
+            assert containers_for_choice("ps2", "pcsx2", None) == []
+        with _streaming(_psp_on("pcsx2", **ps2), _psp_on("retroarch", platform="ps2")):
+            assert [c.emulator for c in claim_choices()] == ["pcsx2", "retroarch"]
+    finally:
+        romm_logger.removeHandler(caplog.handler)
+    assert caplog.text.count("never claimed for a game") == 1
+
+
+def test_a_claim_runs_the_chosen_emulator_and_core(client, access_token):
+    with _streaming(*_CLAIMED_ON_PPSSPP):
+        r, activate = _choose(
+            client, access_token, _rom_on("psp"), emulator="retroarch", core="ppsspp"
+        )
+        session = json.loads(_session_raw(_psp_on("ppsspp")))
+    assert r.status_code == 202
+    assert (session["emulator"], session["core"]) == ("retroarch", "ppsspp")
+    assert activate.call_args[0][0].emulator == "retroarch"
+
+
+@pytest.mark.parametrize(
+    "choice",
+    [
+        {"emulator": "gone"},
+        {"emulator": "retroarch"},
+        {"emulator": "ppsspp", "core": "ppsspp"},
+    ],
+)
+def test_an_emulator_the_platform_does_not_offer_is_refused(
+    client, access_token, choice
+):
+    """Playing on the default instead would hide the saves the player expects."""
+    rom = _rom_on("psp")
+    with _streaming(*_CLAIMED_ON_PPSSPP):
+        claim, _ = _choose(client, access_token, rom, **choice)
+        picks = client.get(
+            f"/api/streaming/states/{rom.id}",
+            params=choice,
+            headers=bearer(access_token),
+        )
+        assert _session_raw(_psp_on("ppsspp")) is None
+    assert [claim.status_code, picks.status_code] == [400, 400]
+
+
+def test_a_core_needs_its_emulator(client, access_token):
+    rom = _rom_on("psp")
+    with _streaming(*_CLAIMED_ON_PPSSPP):
+        claim, _ = _choose(client, access_token, rom, core="ppsspp")
+        picks = client.get(
+            f"/api/streaming/states/{rom.id}",
+            params={"core": "ppsspp"},
+            headers=bearer(access_token),
+        )
+    assert [claim.status_code, picks.status_code] == [422, 400]
+
+
+def test_a_session_on_another_emulators_container_is_found_without_its_name(
+    client, access_token
+):
+    """The chosen emulator can run on a container the default never uses."""
+    rom = _rom_on("psp")
+    other = _psp_on("retroarch", **_ELSEWHERE)
+    url = "/api/streaming/sessions/psp"
+    headers = bearer(access_token)
+    with _streaming(_psp_on("ppsspp"), other), _stub_stop():
+        r, _ = _choose(client, access_token, rom, emulator="retroarch")
+        assert r.json()["container"] == _key_of(other)
+        assert client.get(f"{url}/status", headers=headers).json()["status"] == "active"
+        beat = client.post(f"{url}/heartbeat", headers=headers)
+        assert beat.json()["status"] == "active"
+        # Still one session per player and platform, whichever emulator is next.
+        again, _ = _choose(client, access_token, rom)
+        assert again.status_code == 409
+        released = client.delete(url, headers=headers)
+        assert released.json()["status"] == "released"
+        assert _session_raw(other) is None
+
+
+def test_choosing_another_emulator_ends_the_players_abandoned_session(
+    client, access_token
+):
+    """Its container can't play the new choice, and a second session on the
+    platform would be out of reach."""
+    rom = _rom_on("psp")
+    other = _psp_on("retroarch", **_ELSEWHERE)
+    with _streaming(_psp_on("ppsspp"), other):
+        assert _choose(client, access_token, rom)[0].status_code == 202
+        _age_session_on(
+            _psp_on("ppsspp"), session_store._STREAMING_SESSION_STALE_SECONDS + 60
+        )
+        with _stub_stop() as stop:
+            r, _ = _choose(client, access_token, rom, emulator="retroarch")
+        assert r.status_code == 202
+        assert r.json()["container"] == _key_of(other)
+        assert stop.call_args[0][0].emulator == "ppsspp"
+        assert _session_raw(_psp_on("ppsspp")) is None
+
+
+@pytest.mark.parametrize(
+    "left, status, draining",
+    [("awake", 409, False), ("draining", 409, True), ("gone", 202, None)],
+)
+def test_a_claim_waits_for_the_players_other_session_to_end(
+    client, access_token, left, status, draining
+):
+    """Claiming beside it would leave two sessions, one of them out of reach."""
+    rom = _rom_on("psp")
+    first = _psp_on("ppsspp")
+    key = session_store.session_redis_key(_key_of(first))
+
+    async def not_ended(*_args: Any, **_kwargs: Any) -> bool:
+        if left == "gone":
+            await async_cache.delete(key)
+        elif left == "draining":
+            await async_cache.set(key, json.dumps({"draining": "token"}))
+        return False
+
+    with _streaming(first, _psp_on("retroarch", **_ELSEWHERE)):
+        assert _choose(client, access_token, rom)[0].status_code == 202
+        _age_session_on(first, session_store._STREAMING_SESSION_STALE_SECONDS + 60)
+        with patch(
+            "islands.streaming.sessions.lifecycle.teardown_abandoned_session",
+            new=not_ended,
+        ):
+            r, _ = _choose(client, access_token, rom, emulator="retroarch")
+    assert r.status_code == status
+    if draining is not None:
+        assert r.json()["detail"]["draining"] is draining
+
+
+def test_choosing_another_emulator_on_one_container_ends_the_old_one_as_its_own(
+    client, access_token
+):
+    rom = _rom_on("psp")
+    with _streaming(*_CLAIMED_ON_PPSSPP):
+        assert _choose(client, access_token, rom)[0].status_code == 202
+        _age_session_on(
+            _psp_on("ppsspp"), session_store._STREAMING_SESSION_STALE_SECONDS + 60
+        )
+        with _stub_stop() as stop:
+            r, _ = _choose(
+                client, access_token, rom, emulator="retroarch", core="ppsspp"
+            )
+        session = json.loads(_session_raw(_psp_on("ppsspp")))
+    assert r.status_code == 202
+    assert stop.call_args[0][0].emulator == "ppsspp"
+    assert session["emulator"] == "retroarch"
+
+
+def test_a_claim_clears_the_notice_left_on_another_emulators_container(
+    client, access_token, admin_user: User
+):
+    rom = _rom_on("psp")
+    other = _psp_on("retroarch", **_ELSEWHERE)
+    with _streaming(_psp_on("ppsspp"), other):
+        _choose(client, access_token, rom, emulator="retroarch")
+        with _stub_stop():
+            client.delete(
+                "/api/streaming/sessions/psp",
+                params={"container": _key_of(other), "reason": "maintenance"},
+                headers=bearer(access_token),
+            )
+        notice = session_store.get_termination(_key_of(other), admin_user.id)
+        assert asyncio.run(notice) is not None
+        assert _choose(client, access_token, rom)[0].status_code == 202
+        notice = session_store.get_termination(_key_of(other), admin_user.id)
+        assert asyncio.run(notice) is None
+
+
+def test_xbased_starts_from_the_xemu_save_until_it_has_its_own(admin_user: User):
+    """Its broker converts an untouched xemu archive, never the other way round."""
+    rom = _rom_on("xbox")
+    xbased, xemu = _resolved(_XBOX_BY_XBASED), _resolved(_XBOX)
+    old = _add_save(rom, admin_user, "Old [xemu].saves.zip", "xemu", "h1")
+    new = _add_save(rom, admin_user, "New [xemu].saves.zip", "xemu", "h2")
+    # A device's own zip, which no broker restores.
+    _add_save(rom, admin_user, "Device.zip", "xemu", "h3")
+
+    def default(container: ResolvedContainer) -> tuple[int | None, bool]:
+        save, foreign, _ = saves.default_save(admin_user.id, rom.id, container)
+        newest = saves.newest_restorable(admin_user.id, rom.id, container.emulator)
+        assert (newest and newest.id) == (save and save.id)
+        return save.id if save else None, foreign
+
+    assert default(xbased) == (new.id, False)
+    # A pick goes in as it is too: as an import its layout would be refused.
+    picked, foreign = saves.resolve_save_archive(admin_user.id, rom, xbased, old.id)
+    assert (picked.id, foreign) == (old.id, False)
+
+    own = _add_save(rom, admin_user, "Own [xbased].saves.zip", "xbased", "h4")
+    _add_save(rom, admin_user, "Later [xemu].saves.zip", "xemu", "h5")
+    assert default(xbased) == (own.id, False)
+    with (
+        patch("islands.streaming.sync.saves._imports_raw", return_value=False),
+        pytest.raises(HTTPException) as refused,
+    ):
+        saves.resolve_save_archive(admin_user.id, rom, xemu, own.id)
+    assert refused.value.status_code == 400
+
+
+def test_an_xbased_exit_is_not_merged_over_the_xemu_save_it_started_from(
+    admin_user: User,
+):
+    """The broker sends the whole converted set, and xemu's files sit elsewhere."""
+    rom = _rom_on("xbox")
+    base = _add_save(rom, admin_user, "Game [xemu].saves.zip", "xemu", "h1")
+    with patch("islands.streaming.sync.saves.read_restorable_archive") as read:
+        content = asyncio.run(
+            saves._over_restored_archive(
+                admin_user, rom, "xbased", base.id, "h1", False, b"exit"
+            )
+        )
+    assert content == b"exit"
+    read.assert_not_called()
+
+
 # ── Container names ───────────────────────────────────────────────────────────
 
 
@@ -3415,6 +3690,12 @@ def test_containers_shows_what_is_running(client, access_token):
     assert session["rom_name"] == ps2_rom.name
     assert session["desktop"] is False
     assert session["username"] == "test_admin"
+
+
+def test_containers_lists_a_platform_once_for_all_its_emulators(client, access_token):
+    with _streaming(*_CLAIMED_ON_PPSSPP):
+        rows = _containers(client, access_token).json()["containers"]
+    assert [row["platforms"] for row in rows] == [["psp"]]
 
 
 def test_containers_names_the_emulator_a_busy_container_runs(client, access_token):

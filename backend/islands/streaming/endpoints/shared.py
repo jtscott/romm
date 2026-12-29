@@ -14,7 +14,8 @@ from islands.streaming.config import (
     CONTAINER_NAME_MAX_LENGTH,
     ResolvedContainer,
     container_for_session,
-    containers_for_platform,
+    containers_for_choice,
+    containers_serving,
 )
 from islands.streaming.session_store import StreamingSession
 from models.rom import Rom
@@ -45,10 +46,10 @@ ContainerQuery = Annotated[
         max_length=CONTAINER_NAME_MAX_LENGTH,
         description=(
             "The key of the container, as returned when the session was"
-            " claimed. Required for a desktop session or a container outside"
-            " the platform's first pool. If left out, the server picks your own"
-            " game session in that pool, or for an admin the only other active"
-            " session. It returns 409 if more than one session matches."
+            " claimed. Required for a desktop session. If left out, the server"
+            " picks your own game session on the platform, or for an admin the"
+            " only other active session. It returns 409 if more than one session"
+            " matches."
         ),
     ),
 ]
@@ -63,6 +64,28 @@ ClaimedAtQuery = Annotated[
             " request is ignored if another claim has replaced it. Omit it to"
             " act on whatever is running."
         ),
+    ),
+]
+
+
+EMULATOR_MAX_LENGTH = 100
+
+EmulatorQuery = Annotated[
+    str | None,
+    Query(
+        max_length=EMULATOR_MAX_LENGTH,
+        description=(
+            "The emulator to stream with, as GET /streaming/config lists it. If"
+            " left out, the platform's default."
+        ),
+    ),
+]
+
+CoreQuery = Annotated[
+    str | None,
+    Query(
+        max_length=EMULATOR_MAX_LENGTH,
+        description="The core listed with that emulator, if it lists one.",
     ),
 ]
 
@@ -87,16 +110,30 @@ def swappable_disc_file_ids(rom: Rom) -> set[int]:
 
 
 def streamable_rom(
-    request: Request, rom_id: int
+    request: Request,
+    rom_id: int,
+    emulator: str | None = None,
+    core: str | None = None,
 ) -> tuple[Rom, list[ResolvedContainer]]:
-    """The ROM and the containers serving its platform, or else a 404 (the same one
-    for a hidden ROM, so its id can't launch it)."""
+    """The ROM and the containers playing its platform on the chosen emulator.
+
+    Raises:
+        HTTPException: 404 when no container serves the platform (the same one
+            for a hidden ROM, so its id can't launch it), 400 when the platform
+            does not offer that emulator and core.
+    """
     rom = visible_rom_or_404(request, db_rom_handler.get_rom(rom_id), "ROM not found")
     platform = rom.platform_slug
-    candidates = containers_for_platform(platform)
-    if not candidates:
+    candidates = containers_for_choice(platform, emulator, core)
+    if not candidates and not containers_serving(platform):
         raise HTTPException(
             status_code=404,
             detail=f"No streaming container configured for platform '{platform}'",
+        )
+    # Never another emulator instead: it would not find the player's saves.
+    if not candidates:
+        raise HTTPException(
+            status_code=400,
+            detail=f"That emulator is not available for platform '{platform}'",
         )
     return rom, candidates

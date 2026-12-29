@@ -79,7 +79,7 @@ async def list_containers(request: Request) -> AdminContainersResponse:
                 name=names.get(container_key, ""),
                 label=running_container_label(grouped, container_key, session or {}),
                 host=first.host,
-                platforms=[e.platform for e in entries],
+                platforms=list(dict.fromkeys(e.platform for e in entries)),
                 supports_desktop=first.protocol.supports_desktop,
                 # A container whose host has no scheme has an empty key and can
                 # never be claimed, so surface it rather than listing it as idle.

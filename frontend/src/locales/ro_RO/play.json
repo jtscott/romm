@@ -63,6 +63,7 @@
   "join-ended": "Acea sesiune s-a încheiat.",
   "jsdos-quit-without-saving": "Ieși fără a salva progresul recent?",
   "keep-playing": "Continuă să joci",
+  "last-save": "Ultima salvare: {when}",
   "last-save-synced": "Ultima salvare pentru {game} a fost sincronizată.",
   "last-state-synced": "Ultima stare pentru {game} a fost sincronizată.",
   "latest-version": "Cea mai recentă",

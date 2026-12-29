@@ -63,6 +63,7 @@
   "join-ended": "Ez a munkamenet véget ért.",
   "jsdos-quit-without-saving": "Kilépés a legutóbbi előrehaladás mentése nélkül?",
   "keep-playing": "Játék folytatása",
+  "last-save": "Utolsó mentés: {when}",
   "last-save-synced": "A(z) {game} legutóbbi mentése szinkronizálva.",
   "last-state-synced": "A(z) {game} legutóbbi állása szinkronizálva.",
   "latest-version": "Legújabb",

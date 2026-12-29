@@ -3,6 +3,7 @@ import { ref, computed } from "vue";
 import type { SnapshotSchema } from "@/__generated__";
 import streamingApi from "@/app/islands/streaming/api";
 import type {
+  EmulatorChoice,
   LaunchingSession,
   JoinableSession,
   JoinedSession,
@@ -45,6 +46,7 @@ export function snapshotBootBlocker(
   snapshot: SnapshotSchema | null,
   container: {
     emulator: string | null | undefined;
+    adoptsSavesOf?: string | null | undefined;
     importsSaves: boolean;
     missingSaveIds: ReadonlySet<number>;
   },
@@ -58,11 +60,13 @@ export function snapshotBootBlocker(
   const isArchive = save.file_name
     .toLowerCase()
     .endsWith(BROKER_ARCHIVE_SUFFIX);
-  const containerEmu = emulatorKey(container.emulator);
+  const writer = emulatorKey(save.emulator);
   if (
-    containerEmu &&
-    emulatorKey(save.emulator) === containerEmu &&
-    isArchive
+    isArchive &&
+    writer &&
+    [container.emulator, container.adoptsSavesOf]
+      .map(emulatorKey)
+      .includes(writer)
   ) {
     return null;
   }
@@ -95,19 +99,25 @@ export const useStreamingStore = defineStore("streaming", () => {
 
   // ── Actions ────────────────────────────────────────────────────────────────
 
+  /** One container per emulator the platform can stream with, its default first. */
+  function containersForPlatform(
+    slug: string | null | undefined,
+  ): StreamingContainer[] {
+    if (!slug || !config.value.enabled) return [];
+    const lower = slug.toLowerCase();
+    return config.value.containers.filter(
+      (c) => c.platform.toLowerCase() === lower,
+    );
+  }
+
   /**
-   * Returns the streaming container for a given platform slug, or null if
-   * streaming is disabled or no container is configured for that platform.
+   * Returns the default streaming container for a given platform slug, or null
+   * if streaming is disabled or no container is configured for that platform.
    */
   function containerForPlatform(
     slug: string | null | undefined,
   ): StreamingContainer | null {
-    if (!slug || !config.value.enabled) return null;
-    const lower = slug.toLowerCase();
-    return (
-      config.value.containers.find((c) => c.platform.toLowerCase() === lower) ??
-      null
-    );
+    return containersForPlatform(slug)[0] ?? null;
   }
 
   /**
@@ -223,6 +233,7 @@ export const useStreamingStore = defineStore("streaming", () => {
    * Pass memoryCardId to hydrate a specific memory card (else the backend
    * picks the user's newest card for the emulator, or auto-creates a blank
    * one). The chosen card is wiped-then-replaced onto the container at claim.
+   * Pass choice to play on another emulator than the platform's default.
    * Returns the session data (including the container host URL) on success.
    * Throws the raw axios error on failure:
    *   409 session in use - response detail has who/what is playing
@@ -241,6 +252,7 @@ export const useStreamingStore = defineStore("streaming", () => {
     discFileId?: number,
     channelId?: string,
     snapshotId?: number,
+    choice?: EmulatorChoice,
   ): Promise<LaunchingSession> {
     const { data } = await streamingApi.claimSession(
       romId,
@@ -252,6 +264,7 @@ export const useStreamingStore = defineStore("streaming", () => {
       discFileId,
       channelId,
       snapshotId,
+      choice,
     );
     return data;
   }
@@ -482,6 +495,7 @@ export const useStreamingStore = defineStore("streaming", () => {
     config,
     configLoaded,
     isEnabled,
+    containersForPlatform,
     containerForPlatform,
     containerLabelForPlatform,
     emulatorLabel,

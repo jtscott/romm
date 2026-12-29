@@ -474,6 +474,28 @@ def test_an_older_pick_never_replaces_a_current_this_emulator_cannot_read(
     assert kept.channel_id is None
 
 
+def test_xbased_boots_a_picked_xemu_lane_but_never_files_on_it(
+    rom: Rom, admin_user: User, game_file: RomFile
+):
+    """xbased converts xemu's archive, but xemu can't read what comes back."""
+    lane, held = _first_on_default(admin_user, rom, b"xemu", emulator="xemu")
+    current = lane.current_snapshot_id
+    xbased = _webstation(rom, emulator="xbased")
+
+    booted, foreign, ref = saves.resolve_lane_pick(
+        admin_user.id, rom, xbased, lane.id, None
+    )
+    assert (booted and booted.id, foreign) == (held.id, False)
+    default = saves.default_lane_id(admin_user.id, rom.id, xbased, imports_raw=False)
+    assert default is None
+
+    exit_save = _archive(rom, admin_user, b"xbased", emulator="xbased")
+    assert not _file(admin_user, rom, exit_save, ref, emulator="xbased")
+    assert _lane(lane.id).current_snapshot_id == current
+    kept = db_save_handler.get_save(user_id=admin_user.id, id=exit_save.id)
+    assert kept is not None
+
+
 def test_an_exit_is_never_filed_on_another_users_lane(
     rom: Rom, admin_user: User, viewer_user: User, game_file: RomFile
 ):

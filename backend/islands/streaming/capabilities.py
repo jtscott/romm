@@ -187,6 +187,7 @@ _SAVE_PICKER_EMULATORS = frozenset(
         "retroarch",
         "rpcs3",
         "shadps4",
+        "xbased",
         "xemu",
         "xenia",
     }
@@ -223,6 +224,15 @@ def emulator_clears_saves(emulator: str) -> bool:
     """Whether restoring a save archive older than the container's own files is
     expected to land on this emulator, absent an operator override."""
     return emulator.strip().lower() in _SAVE_PICKER_EMULATORS
+
+
+# Emulators whose broker converts an archive another emulator wrote, one way.
+_ADOPTED_SAVES = {"xbased": "xemu"}
+
+
+def adopts_saves_of(emulator: str) -> str | None:
+    """The other emulator whose save archives this one takes as its own."""
+    return _ADOPTED_SAVES.get(emulator.strip().lower())
 
 
 def emulator_resumes_from_archive(emulator: str) -> bool:

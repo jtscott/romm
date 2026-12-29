@@ -22,7 +22,7 @@ class SlotCapabilitiesSchema(BaseModel):
 
 
 class StreamingContainerSchema(BaseModel):
-    """One platform the fleet can stream, as the play screen needs it."""
+    """One emulator a platform can stream with, as the play screen needs it. A platform's default comes first."""
 
     platform: str
     """The slug of the platform the container serves."""
@@ -31,6 +31,10 @@ class StreamingContainerSchema(BaseModel):
     """The display name of the container."""
     capabilities: SlotCapabilitiesSchema
     emulator: str
+    core: str | None = None
+    """The libretro core the platform asks for, or null for the broker's default. A claim names it along with the emulator."""
+    adopts_saves_of: str | None = None
+    """Another emulator whose newest archive boots here when this one has none."""
     supports_memory_cards: bool
     supports_save_picker: bool
     resumes_from_archive: bool

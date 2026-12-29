@@ -63,6 +63,7 @@
   "join-ended": "Phiên đó đã kết thúc.",
   "jsdos-quit-without-saving": "Thoát mà không lưu tiến trình gần nhất?",
   "keep-playing": "Tiếp tục chơi",
+  "last-save": "Lần lưu gần nhất: {when}",
   "last-save-synced": "Đã đồng bộ bản lưu cuối của {game}.",
   "last-state-synced": "Đã đồng bộ state cuối của {game}.",
   "latest-version": "Mới nhất",

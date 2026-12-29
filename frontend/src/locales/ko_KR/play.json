@@ -63,6 +63,7 @@
   "join-ended": "이 세션은 종료되었습니다.",
   "jsdos-quit-without-saving": "최근 진행 상황을 저장하지 않고 종료하시겠습니까?",
   "keep-playing": "계속 플레이",
+  "last-save": "마지막 저장: {when}",
   "last-save-synced": "{game}의 마지막 저장 데이터를 동기화했습니다.",
   "last-state-synced": "{game}의 마지막 상태를 동기화했습니다.",
   "latest-version": "최신",

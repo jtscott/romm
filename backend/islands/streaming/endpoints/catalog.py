@@ -15,15 +15,18 @@ from handler.database import (
     db_state_handler,
     db_user_handler,
 )
+from islands.streaming.capabilities import adopts_saves_of
 from islands.streaming.config import (
     ResolvedContainer,
+    claim_choices,
     containers_by_key,
     emulator_labels,
-    first_claim_targets,
     streaming_enabled,
 )
 from islands.streaming.containers import webstation
 from islands.streaming.endpoints.shared import (
+    CoreQuery,
+    EmulatorQuery,
     running_container_label,
     streamable_rom,
 )
@@ -89,14 +92,12 @@ async def get_config(request: Request) -> StreamingConfigSchema:
         return StreamingConfigSchema(
             enabled=False, containers=[], emulator_labels=emulator_labels()
         )
-    # One row per platform: a pool is a backend concern, the frontend picks a
-    # platform and the claim decides which container serves it.
+    # One row per platform and emulator, the platform's default first: a pool is
+    # a backend concern, and the claim decides which container serves the pick.
     # The record carries the platform's label and capabilities, so a
     # platform hidden from this caller must not be listed here either.
     visible = [
-        c
-        for c in first_claim_targets()
-        if access.platform_is_visible(request, c.platform)
+        c for c in claim_choices() if access.platform_is_visible(request, c.platform)
     ]
     # All at once, so a silent broker costs one timeout.
     specs = await asyncio.gather(*(_import_spec(c) for c in visible))
@@ -113,6 +114,8 @@ async def get_config(request: Request) -> StreamingConfigSchema:
                 # State namespace for this container, so the frontend can
                 # filter the resume picker the same way hydration filters.
                 emulator=c.emulator,
+                core=c.core,
+                adopts_saves_of=adopts_saves_of(c.emulator),
                 # Whether this container syncs whole memory cards, so the
                 # frontend only offers the card picker where it applies.
                 supports_memory_cards=c.memory_card_sync,
@@ -150,17 +153,23 @@ def _import_spec(c: ResolvedContainer) -> Awaitable[webstation.ImportSpec | None
         status.HTTP_404_NOT_FOUND: {
             "description": "No rom the caller can see has this ID, or no container serves its platform."
         },
+        status.HTTP_400_BAD_REQUEST: {
+            "description": "The platform does not offer the chosen emulator."
+        },
     },
 )
 async def get_state_picks(
-    request: Request, rom_id: RomIdPath
+    request: Request,
+    rom_id: RomIdPath,
+    emulator: EmulatorQuery = None,
+    core: CoreQuery = None,
 ) -> StreamStatePicksSchema:
     """The ROM's states the resume picker offers, checked as the claim checks a
     pick, and the save channel a launch with no pick boots."""
-    rom, candidates = streamable_rom(request, rom_id)
+    rom, candidates = streamable_rom(request, rom_id, emulator, core)
     # The claim validates the pick against the pool's first container too.
     c = candidates[0]
-    spec, core, shared = await asyncio.gather(
+    spec, state_core, shared = await asyncio.gather(
         _import_spec(c),
         _shared_check(_check_key("core", c), states.state_core_for, c),
         asyncio.to_thread(
@@ -172,7 +181,7 @@ async def get_state_picks(
     picks = states.state_picks(
         shared,
         c.emulator,
-        core,
+        state_core,
         imports_states=spec is not None and spec.resume_slot() is not None,
     )
     # route-errors: ignore, the broker's answer is passed in, so it is never asked.

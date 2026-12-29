@@ -115,10 +115,21 @@ async function fetchConfig() {
   });
 }
 
+/** An emulator of `StreamingConfig.containers`, as a claim names it. */
+export type EmulatorChoice = Pick<StreamingContainer, "emulator" | "core">;
+
+function choiceParams(choice?: EmulatorChoice) {
+  return choice
+    ? { emulator: choice.emulator, ...(choice.core && { core: choice.core }) }
+    : {};
+}
+
 /** Which of the ROM's states the resume picker offers, decided by the same
  *  rules the claim checks a pick against. */
-async function fetchStatePicks(romId: number) {
-  return api.get<StreamStatePicks>(`/streaming/states/${romId}`);
+async function fetchStatePicks(romId: number, choice?: EmulatorChoice) {
+  return api.get<StreamStatePicks>(`/streaming/states/${romId}`, {
+    params: choiceParams(choice),
+  });
 }
 
 /** Answers 202 as soon as the container is reserved. The room URL arrives on
@@ -134,6 +145,7 @@ async function claimSession(
   discFileId?: number,
   channelId?: string,
   snapshotId?: number,
+  choice?: EmulatorChoice,
 ) {
   const hasLane = channelId !== undefined;
   const payload: ClaimStreamingSessionRequest = {
@@ -146,6 +158,7 @@ async function claimSession(
     ...(cardImport !== undefined ? { card_import: cardImport } : {}),
     ...(multiplayer !== undefined ? { multiplayer } : {}),
     ...(discFileId !== undefined ? { disc_file_id: discFileId } : {}),
+    ...choiceParams(choice),
   };
   return api.post<LaunchingSession>("/streaming/sessions", payload);
 }

@@ -39,6 +39,7 @@ from handler.sync.retroarch.emulator_names import retroarch_aliases
 from handler.sync.retroarch.sync_handler import add_autosave_version, served_head
 from islands.snapshots.db import db_snapshot_handler
 from islands.snapshots.legacy.slots import may_load
+from islands.streaming.capabilities import adopts_saves_of
 from islands.streaming.config import ResolvedContainer
 from islands.streaming.containers import broker, webstation
 from islands.streaming.session_store import DiscSwap, delete_if_holds
@@ -844,16 +845,27 @@ def _newest(saves: Iterable[Save]) -> Save | None:
     )
 
 
+def _is_adoptable(save: Save, emulator: str) -> bool:
+    """Whether the broker converts this archive of another emulator as it restores it."""
+    source = adopts_saves_of(emulator)
+    return source is not None and _is_restorable(save, source)
+
+
+def _newest_archive(stored: Sequence[Save], emulator: str) -> Save | None:
+    """The newest archive a launch restores: this emulator's own, or else the
+    newest it can convert, so a first launch on it keeps the player's progress."""
+    return _newest([s for s in stored if _is_restorable(s, emulator)]) or _newest(
+        [s for s in stored if _is_adoptable(s, emulator)]
+    )
+
+
 def newest_restorable(user_id: int, rom_id: int, emulator: str) -> Save | None:
-    """The user's most recent restorable archive for this emulator."""
-    return _newest(
-        [
-            save
-            for save in db_save_handler.get_saves(
-                user_id=user_id, rom_ids=[rom_id], visibility=UNRESTRICTED
-            )
-            if _is_restorable(save, emulator)
-        ]
+    """The user's archive a launch on this emulator restores by default."""
+    return _newest_archive(
+        db_save_handler.get_saves(
+            user_id=user_id, rom_ids=[rom_id], visibility=UNRESTRICTED
+        ),
+        emulator,
     )
 
 
@@ -973,7 +985,7 @@ def _newest_default(
     stored = db_save_handler.get_saves(
         user_id=user_id, rom_ids=[rom_id], visibility=UNRESTRICTED
     )
-    native = _newest([s for s in stored if _is_restorable(s, container.emulator)])
+    native = _newest_archive(stored, container.emulator)
     raw = _newest([s for s in stored if _is_raw_retroarch(s, container)])
     if raw is None or _newest([s for s in (raw, native) if s]) is not raw:
         return native, False
@@ -1069,7 +1081,9 @@ def _check_pick(save: Save, container: ResolvedContainer) -> bool:
         HTTPException: 400 for a save neither restorable here nor accepted as
             an import, 503 when the broker couldn't be asked whether it imports.
     """
-    if _is_restorable(save, container.emulator):
+    if _is_restorable(save, container.emulator) or _is_adoptable(
+        save, container.emulator
+    ):
         return False
 
     if _imports_raw(container):

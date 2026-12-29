@@ -17,7 +17,7 @@ from handler.database import db_platform_handler, db_rom_handler
 from islands.streaming.config import (
     ResolvedContainer,
     containers_by_key,
-    containers_for_platform,
+    containers_serving,
     entry_for_platform,
     key_for_name,
 )
@@ -223,8 +223,8 @@ async def find_session_for_user(
 def named_container(
     platform: str, container_key: str, session: StreamingSession | None = None
 ) -> ResolvedContainer:
-    """A container serving a platform, found by key so one in a later pool stays
-    reachable, as the entry its `session` runs under, which a game swap can move
+    """A container serving a platform, found by key so one no game claim uses
+    stays reachable, as the entry its `session` runs under, which a game swap can move
     to another platform. Raises 404 when the key names no such container."""
     entries = containers_by_key().get(container_key, [])
     candidate = entry_for_platform(entries, platform, session)
@@ -254,13 +254,13 @@ async def resolve_named_container(
 async def resolve_owned_session(
     platform: str, request: Request
 ) -> tuple[ResolvedContainer, str, StreamingSession]:
-    """Find the caller's session for this platform in its first pool.
+    """Find the caller's session for this platform.
 
     Returns (container, session_key, session). Raises 404 when the platform has
     no configured container or nothing is active, 403 when every active session
     belongs to someone else, 409 when an admin's fallback is ambiguous.
     """
-    candidates = containers_for_platform(platform)
+    candidates = containers_serving(platform)
     if not candidates:
         raise HTTPException(
             status_code=404,

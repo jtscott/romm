@@ -63,6 +63,7 @@
   "join-ended": "Тази сесия приключи.",
   "jsdos-quit-without-saving": "Изход без запазване на скорошния напредък?",
   "keep-playing": "Продължи играта",
+  "last-save": "Последно запазване: {when}",
   "last-save-synced": "Последният запис за {game} е синхронизиран.",
   "last-state-synced": "Последният бърз запис за {game} е синхронизиран.",
   "latest-version": "Най-нова",

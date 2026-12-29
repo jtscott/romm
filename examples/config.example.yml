@@ -274,6 +274,18 @@
 #           core: parallel_n64
 #           # Lets a core listed as broken by the broker run anyway.
 #           # experimental_cores: true
+#     # A second entry with another emulator or core for a platform lets players
+#     # choose on the launch screen; the first one is the default. It can be the
+#     # same container again, as here. Each emulator has its own saves; cores
+#     # of one emulator share them. An extra emulator that sets
+#     # memory_card_sync is not offered.
+#     - protocol: webstation
+#       host: https://192.168.1.56:3010
+#       subfolder: /streaming
+#       broker_secret: change-me
+#       broker_host: http://192.168.1.56:3010
+#       platforms:
+#         snes: retroarch:bsnes
 
 # converto:
 #   # Convert a single-file download into a format the client lists with

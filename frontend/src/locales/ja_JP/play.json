@@ -63,6 +63,7 @@
   "join-ended": "このセッションは終了しました。",
   "jsdos-quit-without-saving": "最近の進行状況を保存せずに終了しますか？",
   "keep-playing": "プレイを続ける",
+  "last-save": "最終セーブ: {when}",
   "last-save-synced": "{game} の最後のセーブデータを同期しました。",
   "last-state-synced": "{game} の最後のステートを同期しました。",
   "latest-version": "最新",

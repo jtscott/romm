@@ -83,6 +83,7 @@ import StreamStage from "@/app/islands/streaming/components/StreamStage.vue";
 import {
   type SessionStatus,
   type SessionTermination,
+  BROKER_ARCHIVE_SUFFIX,
   snapshotBootBlocker,
   supportsLanes,
   useStreamingStore,
@@ -94,6 +95,7 @@ import storeAuth from "@/app/stores/auth";
 import storeGalleryRoms from "@/app/stores/galleryRoms";
 import storeHeartbeat from "@/app/stores/heartbeat";
 import storeRoms, { type DetailedRom, type SimpleRom } from "@/app/stores/roms";
+import { formatRelativeDate } from "@/app/utils";
 import { emulatorKey } from "@/app/utils/assets";
 import {
   ALL_DISCS,
@@ -284,13 +286,50 @@ watch(playerState, (state) =>
 // Pinned at claim, so a permission refresh that turns streaming off mid-game
 // leaves the session its controls until it ends.
 const heldContainer = shallowRef<StreamingContainer | null>(null);
-const container = computed(
-  () =>
-    heldContainer.value ??
-    (rom.value
-      ? streamingStore.containerForPlatform(sessionPlatform.value)
-      : null),
+const emulatorChoices = computed(() =>
+  rom.value ? streamingStore.containersForPlatform(sessionPlatform.value) : [],
 );
+
+function choiceKey(choice: StreamingContainer): string {
+  return `${choice.emulator}|${choice.core ?? ""}`;
+}
+
+// The emulator the player clicked, null until they do.
+const pickedEmulator = ref<string | null>(null);
+
+// Without a click, the emulator that wrote the player's newest save.
+const container = computed<StreamingContainer | null>(() => {
+  if (heldContainer.value) return heldContainer.value;
+  const choices = emulatorChoices.value;
+  if (isJoining || choices.length < 2) return choices[0] ?? null;
+  const picked = choices.find((c) => choiceKey(c) === pickedEmulator.value);
+  if (picked) return picked;
+  const newest = choices.map(newestSaveOf);
+  const last = allSaves.value.find((s) => newest.includes(s)) ?? null;
+  return (last && choices[newest.indexOf(last)]) ?? choices[0]!;
+});
+
+/** What a claim names, or nothing where the platform has a single emulator. */
+const emulatorChoice = computed(() =>
+  emulatorChoices.value.length > 1 ? (container.value ?? undefined) : undefined,
+);
+
+function chooseEmulator(choice: StreamingContainer): void {
+  const shown = container.value && choiceKey(container.value);
+  // Even when it is already shown, or a newer save elsewhere would move it.
+  pickedEmulator.value = choiceKey(choice);
+  if (shown === pickedEmulator.value) return;
+  // Saves, states and cards belong to the emulator, so its own defaults apply.
+  savePick.value = null;
+  selectedState.value = null;
+  statePreselected.value = false;
+  statePicks.value = null;
+  statePicksRomId.value = null;
+  selectedMemoryCardId.value = null;
+  // A refused launch was the other emulator's.
+  if (playerState.value === "error") playerState.value = "idle";
+  errorType.value = null;
+}
 
 const capabilities = computed(() =>
   streamingStore.containerCapabilities(container.value),
@@ -381,33 +420,37 @@ const allSaves = computed<SaveSchema[]>(() => {
   );
 });
 
-// Only an archive this emulator wrote carries a layout it restores natively.
-const nativeRestorableSaves = computed<SaveSchema[]>(() => {
-  const emulator = emulatorKey(container.value?.emulator);
-  if (!emulator) return [];
+// Only a broker's archive carries the layout its emulator restores natively.
+function archivesOf(...emulators: (string | null | undefined)[]): SaveSchema[] {
+  const keys = emulators.map(emulatorKey).filter(Boolean);
   return allSaves.value.filter(
     (s) =>
-      emulatorKey(s.emulator) === emulator &&
-      s.file_name.toLowerCase().endsWith(".zip"),
+      keys.includes(emulatorKey(s.emulator)) &&
+      s.file_name.toLowerCase().endsWith(BROKER_ARCHIVE_SUFFIX),
   );
-});
+}
 
-// A foreign save is only on offer where the broker declares it can import one.
+const nativeRestorableSaves = computed<SaveSchema[]>(() =>
+  archivesOf(container.value?.emulator),
+);
+
+// A foreign save is only on offer where the broker declares it can import one,
+// or takes that emulator's archives as its own.
 const pickableSaves = computed<SaveSchema[]>(() =>
   container.value?.import_kinds.includes("save")
     ? allSaves.value
-    : nativeRestorableSaves.value,
+    : archivesOf(container.value?.emulator, container.value?.adopts_saves_of),
 );
 
-// The one the claim restores when it names none: this emulator's own newest,
-// unless RetroArch can import a newer bare .srm, as the backend picks too.
-const newestSave = computed<SaveSchema | null>(() => {
+// This emulator's own newest, unless RetroArch can import a newer bare .srm,
+// as the backend picks too.
+function newestSaveOf(choice: StreamingContainer): SaveSchema | null {
   // A row whose file vanished can't boot, however recently sync touched it.
   const native =
-    nativeRestorableSaves.value.find((s) => !s.missing_from_fs) ?? null;
+    archivesOf(choice.emulator).find((s) => !s.missing_from_fs) ?? null;
   if (
-    emulatorKey(container.value?.emulator) !== "retroarch" ||
-    !container.value?.import_kinds.includes("save")
+    emulatorKey(choice.emulator) !== "retroarch" ||
+    !choice.import_kinds.includes("save")
   )
     return native;
   // allSaves is newest first, so the first match is the newer of the two.
@@ -417,6 +460,19 @@ const newestSave = computed<SaveSchema | null>(() => {
         s === native ||
         (!s.missing_from_fs && s.file_name.toLowerCase().endsWith(".srm")),
     ) ?? null
+  );
+}
+
+// The one the claim restores when it names none. An emulator without a save of
+// its own can start from another's, which its broker converts.
+const newestSave = computed<SaveSchema | null>(() => {
+  if (!container.value) return null;
+  return (
+    newestSaveOf(container.value) ??
+    archivesOf(container.value.adopts_saves_of).find(
+      (s) => !s.missing_from_fs,
+    ) ??
+    null
   );
 });
 
@@ -428,8 +484,7 @@ const missingSaveIds = computed(
 );
 
 // The user's own non-hardcore save channels, newest current snapshot first.
-const ownLanes = computed<ChannelSchema[]>(() => {
-  if (!containerSupportsLanes.value) return [];
+const playerLanes = computed<ChannelSchema[]>(() => {
   return [...(rom.value?.user_channels ?? [])]
     .filter((c) => c.is_own && !c.is_hardcore)
     .sort((a, b) => {
@@ -448,6 +503,11 @@ const ownLanes = computed<ChannelSchema[]>(() => {
     });
 });
 
+// None where the emulator can't boot them.
+const ownLanes = computed(() =>
+  containerSupportsLanes.value ? playerLanes.value : [],
+);
+
 const hasLanes = computed(() => ownLanes.value.length > 0);
 
 // Legacy saves outside any channel, shown below the lanes when lanes exist.
@@ -463,11 +523,15 @@ const showSavePicker = computed(
     (hasLanes.value || pickableSaves.value.length > 0),
 );
 
-function isSnapshotRestorable(snapshot: SnapshotSchema | null): boolean {
+function isSnapshotRestorable(
+  snapshot: SnapshotSchema | null,
+  on: StreamingContainer | null = container.value,
+): boolean {
   return (
     snapshotBootBlocker(snapshot, {
-      emulator: container.value?.emulator,
-      importsSaves: container.value?.import_kinds.includes("save") ?? false,
+      emulator: on?.emulator,
+      adoptsSavesOf: on?.adopts_saves_of,
+      importsSaves: on?.import_kinds.includes("save") ?? false,
       missingSaveIds: missingSaveIds.value,
     }) === null
   );
@@ -603,6 +667,11 @@ const activeSavePick = computed<StreamSavePick | null>(() => {
       snapshotId: null,
     };
   }
+  // A save this emulator takes over from another can be a channel's current one.
+  const newest = newestSave.value;
+  const lane =
+    newest && ownLanes.value.find((c) => c.current?.save?.id === newest.id);
+  if (lane) return { kind: "lane", channelId: lane.id, snapshotId: null };
   const fallback = hasLanes.value
     ? (legacySaves.value.find((s) => s.id === newestSave.value?.id) ?? null)
     : newestSave.value;
@@ -633,6 +702,10 @@ const rewoundChannel = computed<string | null>(() => {
   if (pick?.kind !== "lane" || pick.snapshotId === null) return null;
   const channel = ownLanes.value.find((c) => c.id === pick.channelId);
   if (!channel || channel.current_snapshot_id === pick.snapshotId) return null;
+  // The exit of an adopted save never lands on the channel it came from.
+  const writer = findLaneSnapshot(channel, pick.snapshotId)?.save?.emulator;
+  const adopted = container.value?.adopts_saves_of;
+  if (adopted && emulatorKey(writer) === emulatorKey(adopted)) return null;
   return channel.label;
 });
 
@@ -659,7 +732,7 @@ async function applyLaunchQuery(freshConfig: Promise<void>): Promise<void> {
   await freshConfig;
   if (!alive.value) return;
 
-  if (!containerSupportsLanes.value) {
+  if (!emulatorChoices.value.some(supportsLanes)) {
     if (requestedSnapshotId !== null) {
       snackbar.error(t("play.snapshot-unavailable"));
     }
@@ -669,7 +742,7 @@ async function applyLaunchQuery(freshConfig: Promise<void>): Promise<void> {
   let snapshot: SnapshotSchema | null = null;
   if (requestedSnapshotId !== null) {
     snapshot =
-      ownLanes.value
+      playerLanes.value
         .map((c) => c.current)
         .find((s): s is SnapshotSchema => s?.id === requestedSnapshotId) ??
       null;
@@ -689,7 +762,7 @@ async function applyLaunchQuery(freshConfig: Promise<void>): Promise<void> {
 
   const targetChannelId = requestedChannel ?? snapshot?.channel_id ?? null;
   const channel = targetChannelId
-    ? (ownLanes.value.find((c) => c.id === targetChannelId) ?? null)
+    ? (playerLanes.value.find((c) => c.id === targetChannelId) ?? null)
     : null;
   if (!channel || (snapshot && snapshot.channel_id !== channel.id)) {
     if (requestedSnapshotId !== null) {
@@ -699,11 +772,20 @@ async function applyLaunchQuery(freshConfig: Promise<void>): Promise<void> {
   }
 
   const targetSnapshot = snapshot ?? channel.current;
-  if (!isSnapshotRestorable(targetSnapshot)) {
+  // The emulator that wrote it, or else the shown one or any that boots it.
+  const writer = emulatorKey(targetSnapshot?.save?.emulator);
+  const shown = container.value ? [container.value] : [];
+  const bootsOn = [...shown, ...emulatorChoices.value].filter(
+    (c) => supportsLanes(c) && isSnapshotRestorable(targetSnapshot, c),
+  );
+  const choice =
+    bootsOn.find((c) => emulatorKey(c.emulator) === writer) ?? bootsOn[0];
+  if (!choice) {
     snackbar.error(t("play.snapshot-unavailable"));
     return;
   }
 
+  chooseEmulator(choice);
   querySnapshot.value = snapshot;
   statePreselected.value = true;
   selectedState.value = null;
@@ -737,7 +819,7 @@ const statePicksKey = computed(() => {
   const lanes = ownLanes.value
     .map((c) => `${c.id}:${c.current_snapshot_id}`)
     .join(",");
-  return `${rom.value.id}|${current.emulator}|${kinds}|${ids}|${lanes}`;
+  return `${rom.value.id}|${choiceKey(current)}|${kinds}|${ids}|${lanes}`;
 });
 watch(
   statePicksKey,
@@ -747,7 +829,10 @@ watch(
     const request = ++statePicksRequest;
     let picks: StreamStatePicks | null = null;
     try {
-      ({ data: picks } = await streamingApi.fetchStatePicks(romId));
+      ({ data: picks } = await streamingApi.fetchStatePicks(
+        romId,
+        emulatorChoice.value,
+      ));
     } catch {
       // A failed refresh keeps the last answer, so the user's pick survives;
       // with none yet, nothing is offered and Play boots fresh.
@@ -1404,6 +1489,7 @@ async function onPlay(cardImport?: MemoryCardImport): Promise<void> {
         explicitPick?.kind === "lane"
           ? (explicitPick.snapshotId ?? undefined)
           : undefined,
+        emulatorChoice.value,
       );
       claimedContainer.value = launching.container;
       heldContainer.value = container.value;
@@ -2590,6 +2676,7 @@ onBeforeUnmount(() => {
                 :legacy-saves="legacySaves"
                 :selected="activeSavePick"
                 :emulator="container?.emulator ?? null"
+                :adopts-saves-of="container?.adopts_saves_of"
                 :imports-saves="
                   container?.import_kinds.includes('save') ?? false
                 "
@@ -2662,7 +2749,39 @@ onBeforeUnmount(() => {
             {{ t("play.exit-chord-hint") }}
           </p>
 
-          <div class="r-stream__session-facts">
+          <div
+            v-if="emulatorChoices.length > 1 && !isJoining"
+            class="r-stream__emulators"
+            role="group"
+            :aria-label="t('play.emulator')"
+          >
+            <RButton
+              v-for="choice in emulatorChoices"
+              :key="choiceKey(choice)"
+              class="r-stream__emulator"
+              variant="outlined"
+              block
+              :active="choice === container"
+              :disabled="playerState === 'loading'"
+              @click="chooseEmulator(choice)"
+            >
+              <RIcon icon="mdi-gamepad-variant-outline" size="16" />
+              <span class="r-stream__fact-label">
+                {{ t("play.emulator") }}
+                <span v-if="newestSaveOf(choice)" class="r-stream__last-save">
+                  {{
+                    t("play.last-save", {
+                      when: formatRelativeDate(
+                        newestSaveOf(choice)!.updated_at,
+                      ),
+                    })
+                  }}
+                </span>
+              </span>
+              <span class="r-stream__fact-value">{{ choice.label }}</span>
+            </RButton>
+          </div>
+          <div v-else class="r-stream__session-facts">
             <div class="r-stream__fact">
               <RIcon icon="mdi-gamepad-variant-outline" size="16" />
               <span class="r-stream__fact-label">{{ t("play.emulator") }}</span>
@@ -3270,6 +3389,31 @@ onBeforeUnmount(() => {
 .r-stream__fact-value {
   font-weight: var(--r-font-weight-semibold);
   color: var(--r-color-fg);
+}
+
+.r-stream__emulators {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.r-stream__emulator {
+  height: auto;
+  min-height: var(--r-touch-target);
+  padding: 8px 12px;
+  text-align: start;
+}
+.r-stream__emulator[aria-pressed="true"] {
+  border-color: var(--r-color-brand-primary);
+}
+.r-stream__emulator :deep(.r-button__content),
+.r-stream__emulator :deep(.r-button__label) {
+  flex: 1;
+  gap: 10px;
+}
+.r-stream__last-save {
+  display: block;
+  font-size: var(--r-font-size-xs);
+  color: var(--r-color-fg-muted);
 }
 
 /* ── Setup column ────────────────────────────────────────── */

@@ -27,9 +27,11 @@ from islands.streaming.config import (
     ResolvedContainer,
     container_for_session,
     containers_by_key,
+    containers_serving,
 )
 from islands.streaming.containers import webstation
 from islands.streaming.endpoints.shared import (
+    EMULATOR_MAX_LENGTH,
     streamable_rom,
     swappable_disc_file_ids,
 )
@@ -51,6 +53,7 @@ from islands.streaming.session_store import (
     get_session,
     hold_session_claim,
     mutate_session,
+    same_claim,
     session_is_stale,
     session_redis_key,
     stamp_launched,
@@ -90,6 +93,10 @@ class ClaimStreamingSessionRequest(BaseModel):
     card_import: Literal["adopt", "discard"] | None = None
     # Optional disc of a multi-disc set to start on, one of its playlist entries.
     disc_file_id: Annotated[int, Field(ge=1)] | None = None
+    # Optional emulator to play on, and its core if it lists one, as GET
+    # /streaming/config names them. Omitted = the platform's default.
+    emulator: Annotated[str, Field(max_length=EMULATOR_MAX_LENGTH)] | None = None
+    core: Annotated[str, Field(max_length=EMULATOR_MAX_LENGTH)] | None = None
     # Decided on the launch screen and fixed for the session. True advertises
     # the session on GET /sessions/joinable and tells the room to show its
     # comms surface while the host is still alone.
@@ -101,6 +108,12 @@ class ClaimStreamingSessionRequest(BaseModel):
             raise ValueError("snapshot_id requires channel_id")
         if self.save_id is not None and self.channel_id is not None:
             raise ValueError("send either save_id or channel_id, not both")
+        return self
+
+    @model_validator(mode="after")
+    def _core_names_its_emulator(self) -> "ClaimStreamingSessionRequest":
+        if self.core is not None and self.emulator is None:
+            raise ValueError("core requires emulator")
         return self
 
 
@@ -142,34 +155,66 @@ async def _win_container(
         return await _reserve_container(request, candidates, session, platform)
 
 
+_STILL_SHUTTING_DOWN = "The previous session is still shutting down, try again shortly"
+
+
+def _own_session_busy(
+    request: Request, mine: StreamingSession, *, draining: bool
+) -> HTTPException:
+    message = (
+        _STILL_SHUTTING_DOWN
+        if draining
+        else "You already have a session on this platform"
+    )
+    return HTTPException(
+        status_code=409,
+        detail=ContainerBusyDetail(
+            message=message,
+            draining=draining,
+            rom_name=access.visible_rom_name(request, mine),
+            claimed_at=mine.get("claimed_at"),
+        ).model_dump(),
+    )
+
+
 async def _reserve_container(
     request: Request,
     candidates: list[ResolvedContainer],
     session: StreamingSession,
     platform: str,
 ) -> ResolvedContainer:
-    """Walk the platform's containers and claim the first one available."""
+    """Walk the chosen emulator's containers and claim the first one available."""
+    deadline = time.monotonic() + lifecycle.ABANDONED_TEARDOWN_WAIT
     # Status, heartbeat and release reach one session per platform, so a second
     # is unreachable. One elsewhere is no bar: its container fails the claim below.
     held = await access.find_session_for_user(
-        candidates, request.user.id, platform=platform
+        containers_serving(platform), request.user.id, platform=platform
     )
     if held is not None:
         own_container, _, mine = held
         if not session_is_stale(mine):
-            raise HTTPException(
-                status_code=409,
-                detail=ContainerBusyDetail(
-                    message="You already have a session on this platform",
-                    draining=False,
-                    rom_name=access.visible_rom_name(request, mine),
-                    claimed_at=mine.get("claimed_at"),
-                ).model_dump(),
-            )
+            raise _own_session_busy(request, mine, draining=False)
         # Their own session, abandoned. Take that container back rather than
         # rolling them onto a free one and stranding this one until its TTL,
         # under this claim's entry, not the one the old session ran on.
-        candidates = [c for c in candidates if c.key == own_container.key]
+        own = [c for c in candidates if c.key == own_container.key]
+        if own:
+            candidates = own
+        else:
+            # It can't play the chosen emulator, so end it here instead.
+            ended = await lifecycle.await_teardown_within_budget(
+                own_container,
+                own_container.key,
+                mine,
+                max(0.0, deadline - time.monotonic()),
+                claimed_by=request.user.id,
+            )
+            if not ended:
+                # Its tab woke up, its saves are still coming out, or it is gone.
+                current = await get_session(own_container.key) or {}
+                draining = bool(current.get("draining"))
+                if draining or same_claim(current, mine):
+                    raise _own_session_busy(request, mine, draining=draining)
 
     async def try_claim(candidate: ResolvedContainer) -> bool:
         # SET NX is atomic: exactly one concurrent claim wins the key. The TTL
@@ -198,7 +243,6 @@ async def _reserve_container(
     # exit still has the broker killing the emulator or the state coming out of
     # it, and the marker only outlives that work by _DRAIN_MARKER_TTL, since the
     # backend doing it is what refreshes it.
-    deadline = time.monotonic() + lifecycle.ABANDONED_TEARDOWN_WAIT
     for candidate in candidates:
         existing = await get_abandoned_session(candidate.key)
         if existing is None:
@@ -244,7 +288,7 @@ async def _reserve_container(
         no_holder,
     )
     if draining:
-        message = "The previous session is still shutting down, try again shortly"
+        message = _STILL_SHUTTING_DOWN
     elif len(candidates) == 1:
         message = "Session in use"
     else:
@@ -421,7 +465,7 @@ async def _settle_memory_card(
     # parses, so it is declared rather than left as an undocumented `detail`.
     responses={
         status.HTTP_400_BAD_REQUEST: {
-            "description": "The chosen disc is not a disc of this rom, the container does not support save channels or cannot restore the chosen state, save or save channel snapshot, the chosen save channel is hardcore, or the chosen save channel snapshot holds no save."
+            "description": "The platform does not offer the chosen emulator, the chosen disc is not a disc of this rom, the container does not support save channels or cannot restore the chosen state, save or save channel snapshot, the chosen save channel is hardcore, or the chosen save channel snapshot holds no save."
         },
         status.HTTP_403_FORBIDDEN: {
             "description": "The caller is not allowed to start a streaming session."
@@ -431,7 +475,7 @@ async def _settle_memory_card(
         },
         status.HTTP_409_CONFLICT: {
             "model": ContainerBusyDetail,
-            "description": "Every container in the platform's first pool is occupied, or the caller already has a session on this platform.",
+            "description": "Every container for the chosen emulator is occupied, or the caller already has a session on this platform.",
         },
         status.HTTP_422_UNPROCESSABLE_CONTENT: {
             "description": "The request is malformed, names `snapshot_id` without `channel_id`, or names both `save_id` and `channel_id`."
@@ -469,7 +513,7 @@ async def claim_session(
     """
     access.assert_can_start_streaming(request)
 
-    rom, candidates = streamable_rom(request, req.rom_id)
+    rom, candidates = streamable_rom(request, req.rom_id, req.emulator, req.core)
     platform = rom.platform_slug
 
     # Pool members are interchangeable (`ResolvedContainer.interchangeable_with`),
@@ -629,11 +673,11 @@ async def claim_session(
             probe = await _probe_container_card(container, req.card_import)
 
             # The player is back in a session, so any note about their previous one
-            # being force-released has served its purpose. Cleared across the whole
-            # pool, not just the container just won: the notice is keyed by container,
-            # and one left on a sibling would be reported as the reason this session
-            # ended when it finally does.
-            for candidate in candidates:
+            # being force-released has served its purpose. Cleared on all of the
+            # platform's containers, not just the one just won: the notice is keyed
+            # by container, and one left on another would be reported as the reason
+            # this session ended when it finally does.
+            for candidate in containers_serving(platform):
                 await clear_termination(candidate.key, request.user.id)
 
             memory_card = await _settle_memory_card(

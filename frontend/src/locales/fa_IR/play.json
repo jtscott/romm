@@ -63,6 +63,7 @@
   "join-ended": "این نشست پایان یافته است.",
   "jsdos-quit-without-saving": "بدون ذخیره پیشرفت اخیر خارج می‌شوید؟",
   "keep-playing": "ادامه بازی",
+  "last-save": "آخرین ذخیره: {when}",
   "last-save-synced": "آخرین ذخیره بازی {game} همگام شد.",
   "last-state-synced": "آخرین وضعیت ذخیره‌شده بازی {game} همگام شد.",
   "latest-version": "آخرین نسخه",

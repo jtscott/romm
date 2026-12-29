@@ -63,6 +63,7 @@
   "join-ended": "該工作階段已結束。",
   "jsdos-quit-without-saving": "不儲存最近的進度並退出嗎？",
   "keep-playing": "繼續遊戲",
+  "last-save": "最近存檔：{when}",
   "last-save-synced": "{game} 的最近存檔已同步。",
   "last-state-synced": "{game} 的最近即時存檔已同步。",
   "latest-version": "最新",

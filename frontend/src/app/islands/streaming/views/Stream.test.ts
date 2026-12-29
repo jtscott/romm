@@ -46,6 +46,8 @@ const mocks = vi.hoisted(() => ({
   swapGame: vi.fn(),
   setVolume: vi.fn(),
   container: null as Record<string, unknown> | null,
+  // Every emulator of the platform, for a test that has more than one.
+  choices: null as Record<string, unknown>[] | null,
   capabilities: {} as Record<string, unknown>,
   // Reactive once the store mock loads, so a test can turn streaming off.
   streamingOff: { value: false },
@@ -153,6 +155,15 @@ vi.mock("@/app/islands/streaming/store", async (importOriginal) => {
           : mocks.containers && slug in mocks.containers
             ? mocks.containers[slug]
             : mocks.container,
+      containersForPlatform: (slug: string) => {
+        if (mocks.streamingOff.value) return [];
+        if (mocks.choices) return mocks.choices;
+        const only =
+          mocks.containers && slug in mocks.containers
+            ? mocks.containers[slug]
+            : mocks.container;
+        return only ? [only] : [];
+      },
       containerCapabilities: (container: Record<string, unknown> | null) =>
         container
           ? ((container.caps as Record<string, unknown> | undefined) ??
@@ -405,6 +416,256 @@ function deferClaim(): (claim: typeof CLAIM) => void {
   return land;
 }
 
+describe("Stream emulator buttons", () => {
+  const choice = (emulator: string, extra: Record<string, unknown> = {}) => ({
+    emulator,
+    core: null,
+    label: emulator,
+    supports_save_picker: true,
+    supports_memory_cards: false,
+    resumes_from_archive: false,
+    supports_live_states: false,
+    import_kinds: [] as string[],
+    ...extra,
+  });
+  const xemu = choice("xemu");
+  const xbased = choice("xbased", { adopts_saves_of: "xemu" });
+  const saved = (id: number, emulator: string, day: string) =>
+    save(id, `Halo [${emulator} ${id}].saves.zip`, {
+      emulator,
+      updated_at: `2026-09-${day}T00:00:00`,
+    });
+
+  async function open(
+    saves: SaveSchema[],
+    choices = [xemu, xbased],
+    channels: ChannelSchema[] = [],
+  ) {
+    mocks.choices = choices;
+    mocks.claimSession.mockResolvedValue(CLAIM);
+    return launch({ picker: true, saves, channels });
+  }
+  const buttons = (wrapper: VueWrapper) =>
+    wrapper
+      .findAllComponents(RButton)
+      .filter((b) => b.classes("r-stream__emulator"));
+  const active = (wrapper: VueWrapper) =>
+    buttons(wrapper).map((b) => b.props("active"));
+  const play = (wrapper: VueWrapper) =>
+    (wrapper.vm as unknown as { onPlay: () => Promise<void> }).onPlay();
+
+  afterEach(() => {
+    mocks.choices = null;
+  });
+
+  it("shows the plain row and names no emulator when there is only one", async () => {
+    const wrapper = await open([], [xemu]);
+
+    expect(buttons(wrapper)).toHaveLength(0);
+    expect(wrapper.find(".r-stream__fact").exists()).toBe(true);
+    await play(wrapper);
+    expect(mocks.claimSession.mock.calls[0]![9]).toBeUndefined();
+  });
+
+  it("starts on the default, and plays on the one clicked", async () => {
+    const wrapper = await open([]);
+    expect(active(wrapper)).toEqual([true, false]);
+
+    await buttons(wrapper)[1]!.trigger("click");
+    await flushPromises();
+    expect(active(wrapper)).toEqual([false, true]);
+    expect(mocks.fetchStatePicks).toHaveBeenLastCalledWith(3, xbased);
+
+    await play(wrapper);
+    expect(mocks.claimSession.mock.calls[0]![9]).toEqual(xbased);
+  });
+
+  it("starts on the emulator last saved with", async () => {
+    const wrapper = await open([
+      saved(2, "xbased", "15"),
+      saved(1, "xemu", "14"),
+    ]);
+
+    expect(active(wrapper)).toEqual([false, true]);
+    expect(wrapper.findAll(".r-stream__last-save")).toHaveLength(2);
+  });
+
+  it("counts a save another emulator can take over for its writer only", async () => {
+    const wrapper = await open([saved(1, "xemu", "14")], [xbased, xemu]);
+
+    expect(active(wrapper)).toEqual([false, true]);
+    expect(wrapper.findAll(".r-stream__last-save")).toHaveLength(1);
+  });
+
+  it("drops the save picked for the emulator before", async () => {
+    const saves = [
+      saved(3, "xemu", "16"),
+      saved(2, "xbased", "15"),
+      saved(1, "xemu", "14"),
+    ];
+    const wrapper = await open(saves);
+    await saveList(wrapper)!.vm.$emit("select", saves[2]);
+    await buttons(wrapper)[1]!.trigger("click");
+    await flushPromises();
+    expect(saveList(wrapper)!.props("selectedId")).toBe(2);
+
+    // Clicking back starts from its default, not from the old pick.
+    await buttons(wrapper)[0]!.trigger("click");
+    await flushPromises();
+    expect(saveList(wrapper)!.props("selectedId")).toBe(3);
+    await play(wrapper);
+    expect(mocks.claimSession.mock.calls[0]![2]).toBeUndefined();
+  });
+
+  it("offers the xemu saves a first xbased launch can start from", async () => {
+    const saves = [
+      save(3, "Device.zip", {
+        emulator: "xemu",
+        updated_at: "2026-09-16T00:00:00",
+      }),
+      saved(2, "xemu", "15"),
+      saved(1, "xemu", "14"),
+    ];
+    const wrapper = await open(saves);
+    await buttons(wrapper)[1]!.trigger("click");
+    await flushPromises();
+
+    // A device's own zip isn't laid out the way a broker restores.
+    const offered = saveList(wrapper)!.props("assets") as SaveSchema[];
+    expect(offered.map((s) => s.id)).toEqual([2, 1]);
+    expect(saveList(wrapper)!.props("selectedId")).toBe(2);
+    await saveList(wrapper)!.vm.$emit("select", saves[2]);
+    await play(wrapper);
+    expect(mocks.claimSession.mock.calls[0]![2]).toBe(1);
+  });
+
+  it("forgets a refused launch once another emulator is chosen", async () => {
+    const wrapper = await open([]);
+    mocks.claimSession.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 409, data: { detail: { draining: true } } },
+    });
+    await play(wrapper);
+    await flushPromises();
+    const vm = wrapper.vm as unknown as { playerState: string };
+    expect(vm.playerState).toBe("error");
+
+    await buttons(wrapper)[1]!.trigger("click");
+    expect(vm.playerState).toBe("idle");
+  });
+
+  describe("with save channels", () => {
+    const channel = (emulator: string, saveId: number) =>
+      channelFixture({
+        id: "lane-a",
+        is_own: true,
+        current: snapshotFixture({
+          id: 10,
+          channel_id: "lane-a",
+          save: {
+            ...snapshotFixture().save!,
+            id: saveId,
+            file_name: `Halo [${emulator} ${saveId}].saves.zip`,
+            emulator,
+          },
+        }),
+        current_snapshot_id: 10,
+      });
+    const laneA = { kind: "lane", channelId: "lane-a", snapshotId: null };
+
+    it("shows an adopted save on the channel that holds it", async () => {
+      const wrapper = await open(
+        [saved(1, "xemu", "14")],
+        [xemu, xbased],
+        [channel("xemu", 1)],
+      );
+      await buttons(wrapper)[1]!.trigger("click");
+      await flushPromises();
+
+      const picker = wrapper.findComponent(StreamSavePicker);
+      expect(picker.props("selected")).toEqual(laneA);
+      expect(picker.props("adoptsSavesOf")).toBe("xemu");
+      await play(wrapper);
+      expect(mocks.claimSession.mock.calls[0]![7]).toBeUndefined();
+    });
+
+    it("announces a rewind only where the exit lands on the channel", async () => {
+      const wrapper = await open(
+        [saved(1, "xemu", "14")],
+        [xemu, xbased],
+        [channel("xemu", 1)],
+      );
+      const older = snapshotFixture({
+        id: 9,
+        channel_id: "lane-a",
+        save: { ...channel("xemu", 5).current!.save! },
+      });
+      const vm = wrapper.vm as unknown as { rewoundChannel: string | null };
+      const rewinds: (string | null)[] = [];
+      for (const button of [0, 1]) {
+        await buttons(wrapper)[button]!.trigger("click");
+        await flushPromises();
+        const picker = wrapper.findComponent(StreamSavePicker);
+        picker.vm.$emit("historyLoaded", "lane-a", [older]);
+        picker.vm.$emit("select", { ...laneA, snapshotId: 9 });
+        await flushPromises();
+        expect(picker.props("selected")).toMatchObject({ snapshotId: 9 });
+        rewinds.push(vm.rewoundChannel);
+      }
+      expect(rewinds).toEqual([channel("xemu", 1).label, null]);
+    });
+
+    // The default may sync whole memory cards, which boot no channel at all.
+    it.each([
+      ["another emulator", choice("xemu")],
+      ["one without channels", choice("xemu", { supports_memory_cards: true })],
+    ])("plays a linked channel on its writer, not on %s", async (_, first) => {
+      mocks.query = { channel: "lane-a" };
+      const wrapper = await open(
+        [saved(2, "xemu", "15"), saved(1, "xbased", "14")],
+        [first, xbased],
+        [channel("xbased", 1)],
+      );
+      await flushPromises();
+
+      expect(active(wrapper)).toEqual([false, true]);
+      await play(wrapper);
+      expect(mocks.claimSession.mock.calls[0]![7]).toBe("lane-a");
+      expect(mocks.claimSession.mock.calls[0]![9]).toEqual(xbased);
+    });
+
+    // RetroArch files an imported save under its core's name.
+    it("keeps a linked channel on the emulator that can import its save", async () => {
+      mocks.query = { channel: "lane-a" };
+      const linked = channel("PPSSPP", 1);
+      linked.current!.save!.file_name = "Halo.srm";
+      const wrapper = await open(
+        [],
+        [choice("ppsspp"), choice("retroarch", { import_kinds: ["save"] })],
+        [linked],
+      );
+      await flushPromises();
+
+      expect(active(wrapper)).toEqual([false, true]);
+    });
+
+    it("stays on a linked channel's emulator when a newer save arrives", async () => {
+      mocks.query = { channel: "lane-a" };
+      const wrapper = await open(
+        [saved(1, "xemu", "14")],
+        [xemu, xbased],
+        [channel("xemu", 1)],
+      );
+      await flushPromises();
+      const { rom } = wrapper.vm as unknown as { rom: DetailedRom };
+      rom.user_saves = [saved(2, "xbased", "15"), ...rom.user_saves];
+      await flushPromises();
+
+      expect(active(wrapper)).toEqual([true, false]);
+    });
+  });
+});
+
 describe("Stream save picker", () => {
   beforeEach(() => {
     mocks.claimSession.mockResolvedValue(CLAIM);
@@ -455,7 +716,7 @@ describe("Stream save picker", () => {
   it("reads an upper-case .ZIP as this emulator's archive", async () => {
     const wrapper = await launch({
       picker: false,
-      saves: [save(4, "POOL.ZIP")],
+      saves: [save(4, "POOL.SAVES.ZIP")],
     });
 
     expect(wrapper.findComponent(SaveDataPanel).props("save")?.id).toBe(4);
@@ -2213,7 +2474,7 @@ describe("Stream state picker", () => {
   it("asks the backend which of the rom's states to offer", async () => {
     await launch({ picker: false, states: STATES });
 
-    expect(mocks.fetchStatePicks).toHaveBeenCalledWith(3);
+    expect(mocks.fetchStatePicks).toHaveBeenCalledWith(3, undefined);
   });
 
   it("offers the picked states in the rom's newest-first order", async () => {

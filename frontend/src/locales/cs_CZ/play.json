@@ -63,6 +63,7 @@
   "join-ended": "Tato relace skončila.",
   "jsdos-quit-without-saving": "Ukončit bez uložení posledního postupu?",
   "keep-playing": "Pokračovat ve hře",
+  "last-save": "Poslední uložení: {when}",
   "last-save-synced": "Poslední uložená pozice pro {game} byla synchronizována.",
   "last-state-synced": "Poslední stav pro {game} byl synchronizován.",
   "latest-version": "Nejnovější",

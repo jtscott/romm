@@ -4,7 +4,7 @@
 /* eslint-disable */
 import type { SlotCapabilitiesSchema } from './SlotCapabilitiesSchema';
 /**
- * One platform the fleet can stream, as the play screen needs it.
+ * One emulator a platform can stream with, as the play screen needs it. A platform's default comes first.
  */
 export type StreamingContainerSchema = {
     /**
@@ -18,6 +18,14 @@ export type StreamingContainerSchema = {
     label: string;
     capabilities: SlotCapabilitiesSchema;
     emulator: string;
+    /**
+     * The libretro core the platform asks for, or null for the broker's default. A claim names it along with the emulator.
+     */
+    core?: (string | null);
+    /**
+     * Another emulator whose newest archive boots here when this one has none.
+     */
+    adopts_saves_of?: (string | null);
     supports_memory_cards: boolean;
     supports_save_picker: boolean;
     /**
